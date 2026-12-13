@@ -6,3 +6,6 @@ wsl/* text eol=lf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+wsl/agents/** text eol=lf
+tests/*.py text eol=lf

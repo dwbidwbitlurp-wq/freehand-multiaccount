@@ -16,8 +16,11 @@ def main() -> int:
 
     for p in glob.glob("/proc/[0-9]*/cmdline"):
         try:
-            cmd = Path(p).read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
-            if "freehand" in cmd and " web" in cmd:
+            argv = Path(p).read_bytes().split(b"\x00")
+            # Match the executable or interpreter's script, never text in a shell command.
+            script = 1 if os.path.basename(argv[0]).startswith(b"python") else 0
+            if (len(argv) > script + 1 and argv[script + 1] == b"web" and
+                    os.path.basename(argv[script]) in (b"freehand", b"freehand-web.py", b"fh-freehand-web")):
                 env_raw = Path(p).with_name("environ").read_bytes().split(b"\x00")
                 fh = None
                 for item in env_raw:

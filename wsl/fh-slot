@@ -1,9 +1,9 @@
 #!/bin/sh
-# Universal dynamic slot runner: fh-slot <N> <web|cli|login|limits|browser> [args...]
+# Universal dynamic slot runner: fh-slot <N> <web|cli|login|limits|browser|reopen> [args...]
 set -eu
 
 if [ $# -lt 1 ]; then
-    echo "Usage: fh-slot <slot-number> [web|cli|login|limits|browser] [args...]" >&2
+    echo "Usage: fh-slot <slot-number> [web|cli|login|limits|browser|reopen] [args...]" >&2
     exit 2
 fi
 
@@ -35,8 +35,33 @@ export FREEHAND_HOME="$FH_DIR"
 export CODEX_HOME="$CX_DIR"
 export BROWSER="$HOME/.local/bin/fh-open-browser"
 
+# Do not inherit a chat mode when opening a different slot from a shell.
+unset FH_CHAT_MODE
+py="$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python"
+if [ "$ACTION" = reopen ]; then
+    exec python3 "$HOME/.local/bin/fh-freehand-web" reopen
+fi
+
+# The optional extension is loaded only for web and interactive CLI sessions.
+EXT="$HOME/.local/share/fh-agents"
+if [ -f "$EXT/.fh-menu-mode" ] && { [ "$ACTION" = web ] || [ "$ACTION" = cli ]; }; then
+    FH_CHAT_MODE=$(cat "$EXT/.fh-menu-mode")
+    case "$FH_CHAT_MODE" in
+        Agents|Shared)
+            export FH_CHAT_MODE
+            export PATH="$HOME/.local/bin:$PATH"
+            skill="$FH_DIR/skills/agent/SKILL.md"
+            if [ ! -e "$skill" ] && [ ! -L "$skill" ] && [ ! -L "$FH_DIR/skills" ] && [ ! -L "$FH_DIR/skills/agent" ]; then
+                (umask 077; mkdir -p "${skill%/*}" && ln -sT "$EXT/SKILL.md" "$skill") 2>/dev/null || :
+            fi
+            if [ "$ACTION" = cli ]; then exec "$py" "$EXT/freehand-web.py" "$@"; fi
+            ;;
+    esac
+fi
+
 case "$ACTION" in
     web)
+        if [ -x "$py" ]; then exec "$py" "$HOME/.local/bin/fh-freehand-web" web "$@"; fi
         exec "$HOME/.local/bin/freehand" web "$@"
         ;;
     cli)
@@ -62,7 +87,7 @@ case "$ACTION" in
         exec "$HOME/.local/bin/fh-open-browser" "${1:-https://chatgpt.com}"
         ;;
     *)
-        echo "Error: unknown action '$ACTION' (expected web|cli|login|limits|browser)" >&2
+        echo "Error: unknown action '$ACTION' (expected web|cli|login|limits|browser|reopen)" >&2
         exit 2
         ;;
 esac

@@ -22,3 +22,12 @@ Never share or commit:
 - Local Freehand URLs containing `?token=...`
 - Your `browsers/` directory (contains active browser cookies)
 - Your local `config.json` / `config.env`
+
+## Shared chat data and subagents
+
+On **fresh installs**, Shared mode exposes the same local conversation tree to all current and future FH Menu slots of that WSL user. Do not mix personal and organizational data, unrelated users or providers unless this is explicitly permitted. Choose `-ChatMode Agents` for independent histories or `-ChatMode Isolated` for the unextended launcher. This is not a sandbox or an OS-level access boundary.
+
+- `~/.freehand-shared/` contains common chat messages, active model context, attachments, tool output, snapshots, traces and migration metadata. A message may itself contain sensitive information. A new turn can send that context to a different provider. No credentials file is imported into this directory.
+- `~/.freehand-N/fh-session-settings/` and `~/.freehand-N/fh-workers/` hold local settings and helper data. In Agents mode workers live inside that slot's sessions. Shared mode makes tasks, status, public steps and final reports visible across slots. Treat all these directories as private. Never publish them.
+- Imported originals remain in the original slot. Shared deletes go to the deleting profile's trash. Disabling or uninstalling the extension does not erase shared or slot-local data. Back up these directories before changing modes.
+- Helpers run as the WSL user with the same project access as the parent. Shared mode serializes model turns in one chat, not simultaneous file changes across different chats or helpers.

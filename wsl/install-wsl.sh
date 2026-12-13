@@ -9,12 +9,21 @@ BIN_DIR="$HOME/.local/bin"
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/freehand-multi"
 
 mkdir -p "$BIN_DIR" "$CFG_DIR"
+if [ ! -f "$CFG_DIR/config.env" ]; then
+    (umask 077; printf 'FH_SLOT_COUNT=%s\n' "$SLOT_COUNT" > "$CFG_DIR/config.env")
+fi
 chmod 700 "$CFG_DIR"
 
 if [ "$SKIP_BINARIES" != "1" ]; then
-    if [ ! -x "$BIN_DIR/freehand" ] && ! command -v freehand >/dev/null 2>&1; then
-        echo "[WSL] Installing Microsoft Freehand..."
-        curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh
+    if [ ! -x "$BIN_DIR/freehand" ]; then
+        # Match the extension's tested API and frontend assets. Never downgrade a user's installation.
+        echo "[WSL] Installing Microsoft Freehand 0.1.5..."
+        if [ ! -x "$BIN_DIR/uv" ] && ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/install.sh | UV_UNMANAGED_INSTALL="$BIN_DIR" sh
+        fi
+        UV="$BIN_DIR/uv"
+        if [ ! -x "$UV" ]; then UV="$(command -v uv)"; fi
+        UV_TOOL_BIN_DIR="$BIN_DIR" "$UV" tool install --python 3.12 'freehand-ai==0.1.5'
     else
         echo "[WSL] Freehand already installed."
     fi
@@ -46,8 +55,11 @@ if [ "$SKIP_BINARIES" != "1" ]; then
     fi
 fi
 
+# Fresh installs include agents and shared chats. Do not mix existing private histories on upgrade.
+python3 "$SCRIPT_DIR/install-chat.py" "${FH_CHAT_MODE:-Keep}"
+
 echo "[WSL] Installing multi-account helper scripts into $BIN_DIR..."
-for name in fh-open-browser fh-slot fh-slots-json fh-refresh-limits fh-status fh-stop; do
+for name in fh-open-browser fh-slot fh-freehand-web fh-slots-json fh-refresh-limits fh-status fh-stop; do
     tr -d '\r' < "$SCRIPT_DIR/$name" > "$BIN_DIR/$name"
     chmod 0755 "$BIN_DIR/$name"
 done

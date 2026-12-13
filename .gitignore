@@ -25,3 +25,7 @@ __pycache__/
 *.pyc
 .vscode/
 .idea/
+.ruff_cache/
+.fh-menu-mode
+fh-session-settings/
+fh-workers/

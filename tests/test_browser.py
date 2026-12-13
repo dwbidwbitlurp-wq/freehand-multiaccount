@@ -1,0 +1,198 @@
+"""A completely separate temporary profile + a synthetic chat, never the active Chrome."""
+
+import json
+import os
+import re
+import runpy
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+chrome = os.environ.get("CHROME_EXE", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe")
+win_temp = (
+    subprocess.check_output(["cmd.exe", "/d", "/c", "echo %TEMP%"], text=True).strip().splitlines()[-1]
+)
+base = Path(subprocess.check_output(["wslpath", "-u", win_temp], text=True).strip())
+root = Path(__file__).resolve().parents[1] / "wsl/agents"
+with (
+    tempfile.TemporaryDirectory(prefix="fh-test-ui-") as tmp,
+    tempfile.TemporaryDirectory(prefix="fh-test-ui-", dir=base, ignore_cleanup_errors=True) as ct,
+):
+    h = Path(tmp)
+    os.chdir(h)
+    work = h / "demo"
+    work.mkdir()
+    slot = h / ".freehand-1"
+    slot.mkdir()
+    conf = h / ".config/freehand-multi"
+    conf.mkdir(parents=True)
+    (conf / "config.env").write_text("FH_SLOT_COUNT=2\n")
+    winprofile = subprocess.check_output(["wslpath", "-w", ct], text=True).strip()
+    for key in list(os.environ):
+        if key.startswith(("FH_", "FREEHAND_", "OPENAI_", "CODEX_", "ANTHROPIC_", "BROWSER")):
+            os.environ.pop(key)
+    os.environ.update(
+        HOME=tmp,
+        XDG_CONFIG_HOME=str(h / ".config"),
+        FH_SLOT="1",
+        FREEHAND_HOME=str(slot),
+        FH_CHAT_MODE="Shared",
+    )
+    from freehand import server, session
+    from freehand.runtime.agent import Agent
+
+    for n in (1, 2):
+        folder = h / f".freehand-{n}"
+        folder.mkdir(exist_ok=True)
+        (folder / "config.json").write_text(
+            json.dumps(
+                {
+                    "model": "mock",
+                    "provider": "openai-chat",
+                    "auth": "none",
+                    "api_base": "http://127.0.0.1:1/v1",
+                    "auto_titles": False,
+                    "projects": {str(work): "trusted"},
+                }
+            )
+        )
+    target = h / ".freehand-2/sessions"
+    d = session.create(work, interactive=True, web=True)
+    session.set_title(d, "TEST_CHAT_A")
+    agent = Agent(d)
+    agent.log_to_stderr = False
+    agent.start()
+    with agent._session_lock():
+        agent.items = [
+            {"role": "user", "content": "TEST_QUESTION"},
+            {"role": "assistant", "content": "TEST_REPLY"},
+        ]
+        agent.journal("user", text="TEST_QUESTION")
+        agent.journal("assistant", text="TEST_REPLY")
+        agent.meta.update(turn=1, status="idle")
+        agent.save_transcript()
+        agent.save_meta()
+    runpy.run_path(str(root / "freehand-web.py"))["enable"]()
+    # Different conversations with the same title, one pinned, one ordinary.
+    a = session.create(work, interactive=True, web=True)
+    session.set_title(a, "TEST_CHAT_A")
+    other = Agent(a)
+    other.log_to_stderr = False
+    other.start()
+    with other._session_lock():
+        other.items = [{"role": "user", "content": "OTHER_QUESTION"}]
+        other.journal("user", text="OTHER_QUESTION")
+        other.meta.update(turn=1, status="idle")
+        other.save_transcript()
+        other.save_meta()
+    info = json.loads((h / ".freehand-shared/sessions" / d.name / "session.json").read_text())
+    info["pinned"] = True
+    (h / ".freehand-shared/sessions" / d.name / "session.json").write_text(json.dumps(info))
+    jobs = slot / "fh-workers" / d.name / "agents/demo"
+    jobs.mkdir(parents=True)
+    (jobs / "job.json").write_text(
+        json.dumps(
+            {
+                "title": "CHECK_TASK",
+                "started": time.time() - 1,
+                "ended": time.time(),
+                "state": "done",
+                "reply": "CHECK_RESULT",
+            }
+        )
+    )
+    (jobs / "activity.json").write_text(
+        json.dumps({"model": "mock-model", "effort": "xhigh", "events": ["PUBLIC_STEP"]})
+    )
+    (jobs / "request.txt").write_text("CHECK_TASK")
+    # Draw a second slot's view of a first slot helper, use only a temporary profile.
+    os.environ.update(FH_SLOT="2", FREEHAND_HOME=str(h / ".freehand-2"))
+    page, mime = server.STATIC["/app.js"]
+    page += r"""
+window.addEventListener('load',async()=>{
+ let step=0;
+ function pointer(b,kind,to=null){b.dispatchEvent(new PointerEvent(kind,{bubbles:true,pointerType:'mouse',relatedTarget:to}));}
+ const check=setInterval(()=>{
+  const q=(sel)=>document.querySelector(sel), btn=q('.fh-launch'), menu=q('.workspace-menu');
+  const mini=q('#fh-peek'), row=q('.fh-mini-row'), pinned=q('#pinned-list .row');
+  if(step===0 && pinned && document.querySelectorAll('#sessions .fh-name-tag').length===2 &&
+      document.querySelectorAll('#sessions [data-menu^="session:"]').length===2){pinned.click();step++;}
+  else if(step===1 && view.session && btn && !btn.hidden){pointer(btn,'pointerover');step++;}
+  else if(step===2 && mini && row && mini.textContent.includes('demo')){
+    const r=mini.getBoundingClientRect();if(r.left<0||r.right>innerWidth||r.bottom>innerHeight)return;
+    pointer(btn,'pointerout',mini);pointer(mini,'pointerenter',btn);step++;
+  } else if(step===3 || step===4){if(mini)step++;}
+  else if(step===5 && mini){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));step++;}
+  else if(step===6 && !mini){pointer(menu,'pointerover');step++;}
+  else if(step===7 && row){pointer(menu,'pointerdown');menu.click();step++;}
+  else if(step===8 && q('.fh-overview-agents')){q('.fh-overview-agents').click();step++;}
+  else if(step===9 && q('.fh-job .fh-report')){
+    if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1)return;
+    q('.fh-job .fh-report').click();step++;
+  } else if (step===10 && q('.fh-output')?.textContent.includes('CHECK_RESULT') &&
+      q('.fh-output')?.textContent.includes('PUBLIC_STEP') && q('.fh-job')?.textContent.includes('xhigh') &&
+      q('.fh-job')?.textContent.includes('Профиль #1')){
+    clearInterval(check);document.body.dataset.test='ok';return;
+  }
+  document.body.dataset.test=String(step);
+ },100);
+});
+""".encode()
+    server.STATIC["/app.js"] = page, mime
+
+    # A headless --dump-dom waits forever on an SSE stream. Test live events separately.
+    def no_stream(handler, *args, **kwargs):
+        handler.send_response(204)
+        handler.end_headers()
+
+    server.Handler.events = no_stream
+    httpd, hub = server.make_server(work)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        # Windows can take a moment to forward a newly-bound WSL loopback port.
+        time.sleep(1.2)
+        args = [
+            chrome,
+            "--headless",
+            "--user-data-dir=" + winprofile,
+            "--disable-background-networking",
+            "--no-default-browser-check",
+            "--no-first-run",
+            "--disable-sync",
+            "--disable-extensions",
+            "--disable-gpu",
+            "--window-size=1280,900",
+            "--timeout=14000",
+            "--virtual-time-budget=12000",
+            "--dump-dom",
+            server.address(httpd, hub),
+        ]
+        try:
+            p = subprocess.run(args, capture_output=True, timeout=14)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Test Chrome timed out") from None
+        page = p.stdout.decode("utf8", "replace")
+        print(
+            "Chrome exit",
+            p.returncode,
+            "length",
+            len(page),
+            "tested steps",
+            re.findall('data-test="([^"]*)"', page)[:1],
+            "title",
+            re.findall("<title>([^<]*)", page)[:1],
+        )
+        print("sidebar", "TEST_CHAT_A" in page, "panel inspected", 'data-test="ok"' in page)
+        if not page:
+            print("Chrome diagnostics:", p.stderr.decode("utf8", "replace")[:220])
+        if 'data-test="ok"' not in page:
+            print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
+            raise AssertionError("Chrome interaction failed")
+        print(
+            "PASS: Chrome: no duplicate pins, title labels, hover on both triggers, pointer bridge, Esc, agent cards and report."
+        )
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

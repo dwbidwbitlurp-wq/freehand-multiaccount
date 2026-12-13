@@ -17,6 +17,15 @@ for f in fh-slots-json fh-status fh-stop; do
     echo "  OK: $f"
 done
 
+python3 -B - "$WSL_DIR" <<'PY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+for src in [root/'install-chat.py', root/'fh-freehand-web', root/'agents/fh-agent', *(root/'agents').glob('*.py')]:
+    compile(src.read_bytes(), str(src), 'exec')
+print('  OK: chat extension')
+PY
+
 echo "[3/3] Running isolated Python unit tests..."
 python3 -B - "$WSL_DIR" <<'PY'
 import importlib.machinery

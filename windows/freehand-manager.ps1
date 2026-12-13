@@ -216,6 +216,121 @@ function Format-LimitsSummary {
     return @{ Text = ""; Color = "DarkGray" }
 }
 
+function Initialize-WindowReader {
+    if ('FHMenuWindows' -as [type]) { return }
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class FHMenuWindows {
+    // Chromium exposes an AppUserModelID for each top-level taskbar window.
+    [StructLayout(LayoutKind.Sequential, Pack=4)] struct Key { public Guid fmt; public uint id; }
+    [StructLayout(LayoutKind.Explicit, Size=24)] struct Value {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr ptr;
+    }
+    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        void GetCount(out uint count);
+        void GetAt(uint index, out Key key);
+        void GetValue(ref Key key, out Value result);
+    }
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref Value value);
+    delegate bool Callback(IntPtr hwnd, IntPtr x);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr x);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder cls, int size);
+    public static List<string> Profiles() {
+        var names=new List<string>();
+        var cls=new StringBuilder(128);
+        bool failed=false;
+        bool scanned=EnumWindows(delegate(IntPtr hwnd, IntPtr x) {
+            if(!IsWindowVisible(hwnd) || GetClassName(hwnd,cls,cls.Capacity)==0 || cls.ToString()!="Chrome_WidgetWin_1") return true;
+            var key=new Key{fmt=new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"),id=5};
+            Guid iid=typeof(IPropertyStore).GUID;
+            IPropertyStore store=null;
+            Value v=new Value();
+            try {
+                if(SHGetPropertyStoreForWindow(hwnd,ref iid,out store)==0) {
+                    store.GetValue(ref key,out v);
+                    if(v.vt==31 && v.ptr!=IntPtr.Zero) names.Add(Marshal.PtrToStringUni(v.ptr));
+                } else { failed=true; }
+            } catch(COMException) { failed=true; } finally {
+                PropVariantClear(ref v);
+                if(store!=null) Marshal.ReleaseComObject(store);
+            }
+            return true;
+        },IntPtr.Zero);
+        if(!scanned || (failed && names.Count == 0)) throw new InvalidOperationException("Window list unavailable");
+        return names;
+    }
+}
+'@
+}
+
+$script:StartingSlots = @{}
+$script:WindowReaderFailed = $false
+$script:RecheckServersAt = [datetime]::MaxValue
+$script:StartingServers = @{}
+
+function Get-ProfileWindows {
+    if ($script:WindowReaderFailed) { return $null }
+    try {
+        Initialize-WindowReader
+        $windows = @{}
+        $tag = (Split-Path -Leaf $UserDataDir) -replace '[^a-zA-Z0-9.]', ''
+        $pattern = '\.' + [regex]::Escape($tag) + '\.Freehand-?([1-9][0-9]{0,2})$'
+        foreach ($appId in [FHMenuWindows]::Profiles()) {
+            if ($appId -match $pattern) { $windows[[int]$Matches[1]] = $true }
+        }
+        return $windows
+    } catch {
+        # Retry transient window enumeration errors. A blocked Add-Type is permanent for this menu.
+        $script:WindowReaderFailed = -not ('FHMenuWindows' -as [type])
+        return $null
+    }
+}
+
+function Update-ProfileWindows {
+    param($AllSlots, $Windows, [datetime]$Now = [datetime]::UtcNow)
+    $changed = $false
+    foreach ($s in $AllSlots) {
+        $id = [int]$s.Slot
+        if ($null -ne $Windows -and $Windows.ContainsKey($id)) {
+            $state = 'open'
+            $script:StartingSlots.Remove($id)
+        } elseif ($script:StartingSlots.ContainsKey($id) -and $Now -lt $script:StartingSlots[$id]) {
+            $state = 'starting'
+        } else {
+            $script:StartingSlots.Remove($id)
+            $state = if ($null -eq $Windows) { 'unknown' } else { 'closed' }
+        }
+        if ($s.WindowState -ne $state) { $s.WindowState = $state; $changed = $true }
+    }
+    return $changed
+}
+
+function Update-ServerStartup {
+    param($AllSlots, [datetime]$Now = [datetime]::UtcNow)
+    foreach ($s in $AllSlots) {
+        $id = [int]$s.Slot
+        if (-not $script:StartingServers.ContainsKey($id)) { continue }
+        if ($s.Running -or $Now -ge $script:StartingServers[$id]) { $script:StartingServers.Remove($id) }
+    }
+    if ($script:StartingServers.Count -gt 0) {
+        $script:RecheckServersAt = $Now.AddSeconds(3)
+    } else {
+        $script:RecheckServersAt = [datetime]::MaxValue
+    }
+}
+
+function Test-SlotAvailable {
+    param($Item)
+    return ($Item.WindowState -eq 'closed' -or ($Item.WindowState -eq 'unknown' -and -not $Item.Running))
+}
+
 function Get-SlotsState {
     param(
         [int]$Count = 10,
@@ -247,9 +362,10 @@ function Get-SlotsState {
         try { $localState = Get-Content $localStatePath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
     }
 
-    $result = @()
-    for ($i = 1; $i -le $maxSlot; $i++) {
-        $fh = $fhSlots | Where-Object { $_.slot -eq $i } | Select-Object -First 1
+    $byIndex = @{}
+    foreach ($f in $fhSlots) { if ($f) { $byIndex[[int]$f.slot] = $f } }
+    $result = @(for ($i = 1; $i -le $maxSlot; $i++) {
+        $fh = $byIndex[$i]
         $profDir = Join-Path $UserDataDir "Freehand-$i"
         $hasChrome = (Test-Path (Join-Path $profDir "Preferences"))
         $cookiesPath = Join-Path $profDir "Network\Cookies"
@@ -265,7 +381,7 @@ function Get-SlotsState {
         $running = if ($fh) { [bool]$fh.running } else { $false }
         $configured = $signedIn -or $hasChrome
 
-        $result += [PSCustomObject]@{
+        [PSCustomObject]@{
             Slot       = $i
             Configured = $configured
             HasChrome  = $hasChrome
@@ -273,10 +389,13 @@ function Get-SlotsState {
             SignedIn   = $signedIn
             Email      = $email
             Running    = $running
+            WindowState = "unknown"
             Limits     = if ($fh) { $fh.limits } else { $null }
             ApiKeys    = if ($fh -and $fh.api_keys) { @($fh.api_keys) } else { @() }
         }
-    }
+    })
+    [void](Update-ProfileWindows $result (Get-ProfileWindows))
+    Update-ServerStartup $result
     return $result
 }
 
@@ -325,8 +444,6 @@ function Needs-AutoRefresh {
     return $false
 }
 
-$script:OpenedSlots = @{}
-
 function Open-Slot {
     param(
         [int]$Slot,
@@ -339,31 +456,50 @@ function Open-Slot {
         return "Ошибка: не найден браузер Chromium (Chrome / Edge / Brave). Проверьте config.json."
     }
 
+    if ($script:StartingSlots.ContainsKey($Slot) -and [datetime]::UtcNow -lt $script:StartingSlots[$Slot]) {
+        return "Дождитесь открытия окна #$Slot."
+    }
     $openChatGptTab = ($Mode -eq "browser") -or ($Mode -eq "both") -or (($Mode -eq "smart") -and (-not $SignedIn))
     $startFreehand = ($Mode -ne "browser")
 
-    if ($openChatGptTab) {
-        $chromeArgs = @(
-            "--user-data-dir=`"$UserDataDir`"",
-            "--profile-directory=`"Freehand-$Slot`"",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "https://chatgpt.com"
-        )
-        Start-Process -FilePath $ChromeExe -ArgumentList $chromeArgs | Out-Null
-        if ($startFreehand -and -not $AlreadyRunning) {
-            Start-Sleep -Seconds 2
+    try {
+        if ($openChatGptTab) {
+            $chromeArgs = @(
+                "--user-data-dir=`"$UserDataDir`"",
+                "--profile-directory=`"Freehand-$Slot`"",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "https://chatgpt.com"
+            )
+            Start-Process -FilePath $ChromeExe -ArgumentList $chromeArgs -ErrorAction Stop | Out-Null
+            if ($startFreehand -and -not $AlreadyRunning) {
+                Start-Sleep -Seconds 2
+            }
         }
-    }
 
-    $note = "Открыт слот #$Slot."
-    if ($startFreehand -and -not $AlreadyRunning) {
-        Start-Process -FilePath "wsl.exe" -ArgumentList "-d $WslDistro -- sh -c `"exec `$HOME/.local/bin/fh-slot $Slot web`"" -WindowStyle Hidden | Out-Null
-    } elseif ($startFreehand -and $AlreadyRunning -and -not $openChatGptTab) {
-        $note = "Слот #$Slot уже запущен. Если закрыли вкладку Chrome — нажмите X$Slot, затем $Slot."
+        $note = "Открываю профиль #$Slot."
+        if ($startFreehand -and $AlreadyRunning) {
+            # Request a fresh window from the owner. Never copy a login URL or restart a live turn.
+            & wsl.exe -d $WslDistro -- sh -c "exec `$HOME/.local/bin/fh-slot $Slot reopen" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $note = "Открываю окно #$Slot. Сервер и текущие задачи продолжают работу."
+            } else {
+                $server = Get-SlotsState -Count $script:SlotCount -CacheOnly | Where-Object { $_.Slot -eq $Slot } | Select-Object -First 1
+                if ($null -eq $server -or $server.Running) {
+                    return "Старый сервер #$Slot. После завершения задач один раз введите X$Slot, затем $Slot."
+                }
+                $AlreadyRunning = $false
+            }
+        }
+        if ($startFreehand -and -not $AlreadyRunning) {
+            Start-Process -FilePath 'wsl.exe' -ArgumentList "-d $WslDistro -- sh -c `"exec `$HOME/.local/bin/fh-slot $Slot web`"" -WindowStyle Hidden -ErrorAction Stop | Out-Null
+            $script:StartingServers[$Slot] = [datetime]::UtcNow.AddSeconds(15)
+            $script:RecheckServersAt = [datetime]::UtcNow.AddSeconds(3)
+        }
+    } catch {
+        return "Не удалось открыть профиль #${Slot}: $($_.Exception.Message)"
     }
-
-    $script:OpenedSlots[$Slot] = $true
+    $script:StartingSlots[$Slot] = [datetime]::UtcNow.AddSeconds(10)
     return $note
 }
 
@@ -399,64 +535,71 @@ function Write-SafeLine {
     Write-Host $Text.PadRight($MaxWidth) -ForegroundColor $Color
 }
 
+function Get-SlotAccountWidth {
+    param([int]$MaxWidth)
+    # Номер, окно и сервер занимают 19 знаков. Остаток отдаём лимитам.
+    return [Math]::Max(16, [Math]::Min(34, $MaxWidth - 68))
+}
+
+function Write-SlotHeader {
+    param([int]$MaxWidth)
+    $account = 'Профиль'.PadRight((Get-SlotAccountWidth $MaxWidth))
+    Write-SafeLine "  № Окно       СРВ $account Лимиты и время до сброса" $MaxWidth Cyan
+}
+
 function Write-SlotLine {
-    param(
-        $SlotObj,
-        [bool]$IsRefreshing,
-        [string]$Spinner,
-        [int]$MaxWidth
-    )
-    $num = "{0,2}" -f $SlotObj.Slot
-    $openedNow = $script:OpenedSlots.ContainsKey($SlotObj.Slot)
-    $runMark = if ($SlotObj.Running) { "[ВКЛ] " } elseif ($openedNow) { "[Откр]" } else { "      " }
+    param($SlotObj, [bool]$IsRefreshing, [string]$Spinner, [int]$MaxWidth)
+
+    switch ($SlotObj.WindowState) {
+        'open'     { $window = 'открыто';    $color = 'Green' }
+        'closed'   { $window = 'закрыто';    $color = 'Gray' }
+        'starting' { $window = 'запуск';     $color = 'Yellow' }
+        default    { $window = 'неизвестно'; $color = 'DarkYellow' }
+    }
+    $server = if (-not $SlotObj.Running) { '-' }
+              elseif ($SlotObj.WindowState -eq 'closed') { 'ФОН' }
+              else { 'ВКЛ' }
+    $serverColor = if ($SlotObj.Running) { 'Cyan' } else { 'DarkGray' }
 
     if ($SlotObj.SignedIn) {
-        $leftRaw = $SlotObj.Email
-        if ($leftRaw.Length -gt 35) { $leftRaw = $leftRaw.Substring(0, 32) + "..." }
-        $leftText = $leftRaw.PadRight(36)
-        $leftColor = "White"
+        $account = [string]$SlotObj.Email -replace '\p{Cc}', ' '
+        $accountColor = 'White'
     } elseif ($SlotObj.HasChrome) {
-        $cookieText = if ($SlotObj.HasCookies) { "Chrome (есть сессия)" } else { "Chrome (создан)" }
-        $leftText = $cookieText.PadRight(36)
-        $leftColor = "Cyan"
+        $account = if ($SlotObj.HasCookies) { 'Chrome: сессия' } else { 'Chrome: профиль' }
+        $accountColor = 'Cyan'
     } else {
-        $leftText = "Пустой слот (новый аккаунт)".PadRight(36)
-        $leftColor = "DarkGray"
+        $account = 'Пустой слот'
+        $accountColor = 'DarkGray'
     }
-
-    $limInfo = Format-LimitsSummary -SlotObj $SlotObj -IsRefreshing:$IsRefreshing -Spinner $Spinner
-    $prefix = "  [$num] "
-    $mid = " $runMark"
-    $sep = if ($limInfo.Text) { " | " } else { "" }
-    $baseLen = $prefix.Length + $leftText.Length + $mid.Length + $sep.Length
-    $avail = [Math]::Max(0, $MaxWidth - $baseLen)
-    $rightText = $limInfo.Text
-    if ($rightText.Length -gt $avail) {
-        if ($avail -gt 3) { $rightText = $rightText.Substring(0, $avail - 3) + "..." }
-        else { $rightText = $rightText.Substring(0, $avail) }
+    $width = Get-SlotAccountWidth $MaxWidth
+    if ($account.Length -gt $width) {
+        $account = $account.Substring(0, $width - 7) + '…' + $account.Substring($account.Length - 6)
     }
-    $padLen = [Math]::Max(0, $MaxWidth - ($baseLen + $rightText.Length))
-
-    Write-Host $prefix -NoNewline -ForegroundColor Gray
-    Write-Host $leftText -NoNewline -ForegroundColor $leftColor
-    Write-Host $mid -NoNewline -ForegroundColor $(if ($SlotObj.Running) { "Green" } else { "DarkGray" })
-    if ($sep) {
-        Write-Host $sep -NoNewline -ForegroundColor DarkGray
-        Write-Host $rightText -NoNewline -ForegroundColor $limInfo.Color
+    $limits = Format-LimitsSummary -SlotObj $SlotObj -IsRefreshing:$IsRefreshing -Spinner $Spinner
+    $prefix = '{0,3} ' -f $SlotObj.Slot
+    $window = $window.PadRight(11)
+    $server = $server.PadRight(4)
+    $account = $account.PadRight($width + 1)
+    $left = $prefix + $window + $server + $account
+    if ($MaxWidth -le $left.Length) {
+        Write-SafeLine $left $MaxWidth Gray
+        return
     }
-    if ($padLen -gt 0) {
-        Write-Host (" " * $padLen) -NoNewline
-    }
-    Write-Host ""
+    Write-Host $prefix -NoNewline -ForegroundColor White
+    Write-Host $window -NoNewline -ForegroundColor $color
+    Write-Host $server -NoNewline -ForegroundColor $serverColor
+    Write-Host $account -NoNewline -ForegroundColor $accountColor
+    Write-SafeLine ($limits.Text -replace '\p{Cc}', ' ') ($MaxWidth - $left.Length) $limits.Color
 }
+
 
 $initialMode = if ($BrowserOnly) { "browser" } else { [string]$script:Cfg.default_mode }
 
 if ($Next) {
     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-    $candidate = $slots | Where-Object { $_.Configured -and -not $_.Running } | Select-Object -First 1
+    $candidate = $slots | Where-Object { $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
     if (-not $candidate) {
-        $candidate = $slots | Where-Object { -not $_.Configured } | Select-Object -First 1
+        $candidate = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
     }
     if ($candidate) {
         Write-Host (Open-Slot -Slot $candidate.Slot -Mode $initialMode -AlreadyRunning:([bool]$candidate.Running) -SignedIn:([bool]$candidate.SignedIn)) -ForegroundColor Green
@@ -468,7 +611,7 @@ if ($Next) {
 
 if ($NextEmpty) {
     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-    $candidate = $slots | Where-Object { -not $_.Configured } | Select-Object -First 1
+    $candidate = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
     if ($candidate) {
         Write-Host (Open-Slot -Slot $candidate.Slot -Mode $initialMode -AlreadyRunning:([bool]$candidate.Running) -SignedIn:([bool]$candidate.SignedIn)) -ForegroundColor Green
     } else {
@@ -478,9 +621,11 @@ if ($NextEmpty) {
 }
 
 if ($LoadConfigured) {
-    $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly | Where-Object { $_.Configured -and -not $_.Running }
+    $all = @(Get-SlotsState -Count $script:SlotCount -CacheOnly)
+    $slots = @($all | Where-Object { $_.Configured -and (Test-SlotAvailable $_) })
     if (-not $slots) {
-        Write-Host (Open-Slot -Slot 1 -Mode $initialMode) -ForegroundColor Yellow
+        if ($all | Where-Object { $_.Configured }) { Write-Host 'Все настроенные окна уже открыты.' -ForegroundColor Yellow }
+        elseif (Test-SlotAvailable $all[0]) { Write-Host (Open-Slot -Slot 1 -Mode $initialMode -AlreadyRunning:([bool]$all[0].Running)) -ForegroundColor Yellow }
         exit 0
     }
     foreach ($s in $slots) {
@@ -501,7 +646,7 @@ if ($ListOnly) {
     Write-SafeLine -Text "  Freehand + ChatGPT: пульт на $($script:SlotCount) слотов (лимиты 5ч / Нед и сброс)" -MaxWidth $maxW -Color ([ConsoleColor]::Cyan)
     Write-SafeLine -Text $bar -MaxWidth $maxW -Color ([ConsoleColor]::Cyan)
     Write-SafeLine -Text "  Свободно RAM: $freeRam ГБ   |   Обновлено: $nowStr   |   Профили: $UserDataDir" -MaxWidth $maxW -Color ([ConsoleColor]::DarkGray)
-    Write-Host ""
+    Write-SlotHeader $maxW
     foreach ($s in $slots) {
         Write-SlotLine -SlotObj $s -IsRefreshing:$false -Spinner "|" -MaxWidth $maxW
     }
@@ -521,7 +666,6 @@ try {
 } catch { $interactiveTty = $false }
 
 $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-foreach ($s in $slots) { if ($s.Running) { $script:OpenedSlots[$s.Slot] = $true } }
 $lastUpdated = (Get-Date).ToString("HH:mm:ss")
 $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
 
@@ -532,11 +676,11 @@ if ($Fresh -or (Needs-AutoRefresh $slots)) {
 }
 
 $script:RowMeta = 4
-$script:RowSlotsStart = 6
+$script:RowSlotsStart = 4
 $script:RowNote = 23
 $script:RowPrompt = 24
 $script:LastWidth = Get-SafeWidth
-$promptPrefix = "Команда (1-N / N / E / A / L / R / M / + / S N / X / Q): "
+
 
 function Get-PageCount {
     param([int]$Total, [int]$Size)
@@ -553,73 +697,79 @@ function Get-PageSlice {
 
 function Render-MetaLine {
     param([bool]$IsRefreshing, [string]$Spinner, [int]$MaxWidth, [int]$Page, [int]$TotalPages)
-    $syncTag = if ($IsRefreshing) { "обновление лимитов [$Spinner]" } else { "обновлено: $lastUpdated" }
-    $pageTag = if ($TotalPages -gt 1) { "   |   Стр. $($Page + 1)/$TotalPages (< / >)" } else { "" }
-    $line = "  Свободно RAM: $freeRam ГБ   |   Слотов: $($script:SlotCount)$pageTag   |   $syncTag"
-    Write-SafeLine -Text $line -MaxWidth $MaxWidth -Color $(if ($IsRefreshing) { [ConsoleColor]::DarkCyan } else { [ConsoleColor]::DarkGray })
+    $sync = if ($IsRefreshing) { "Обновление [$Spinner]" } else { "Обновлено $lastUpdated" }
+    $color = if ($IsRefreshing) { 'Cyan' } else { 'Gray' }
+    $line = " Слотов: $script:SlotCount  |  Стр. $($Page + 1)/$TotalPages  |  Свободно: $freeRam ГБ  |  $sync"
+    Write-SafeLine $line $MaxWidth $color
 }
 
 function Render-NoteLine {
     param([string]$Note, [int]$MaxWidth)
-    $txt = if ($Note) { "  > $Note" } else { "" }
-    Write-SafeLine -Text $txt -MaxWidth $MaxWidth -Color ([ConsoleColor]::Yellow)
+    $text = if ($Note) { ' > ' + ($Note -replace '\p{Cc}', ' ') } else { '' }
+    Write-SafeLine $text $MaxWidth Yellow
 }
 
 function Render-PromptLine {
     param([string]$InputBuf, [int]$MaxWidth)
-    $full = $promptPrefix + $InputBuf
-    if ($full.Length -gt $MaxWidth) { $full = $full.Substring(0, $MaxWidth) }
-    Write-Host $full.PadRight($MaxWidth) -NoNewline -ForegroundColor White
+    $prefix = ' Команда > '
+    $room = $MaxWidth - $prefix.Length
+    if ($InputBuf.Length -gt $room) { $InputBuf = $InputBuf.Substring($InputBuf.Length - $room) }
+    Write-Host $prefix -NoNewline -ForegroundColor Cyan
+    Write-Host $InputBuf.PadRight($room) -NoNewline -ForegroundColor White
+    try { [Console]::SetCursorPosition(($prefix.Length + $InputBuf.Length), $script:RowPrompt) } catch {}
+}
+
+function Update-PromptInput {
+    param([string]$InputBuf)
     try {
-        [Console]::SetCursorPosition([Math]::Min($MaxWidth, $promptPrefix.Length + $InputBuf.Length), $script:RowPrompt)
-    } catch {}
+        if ($script:RowPrompt -ge [Console]::BufferHeight) { $script:LastWidth = -1; return }
+        [Console]::SetCursorPosition(0, $script:RowPrompt)
+        Render-PromptLine -InputBuf $InputBuf -MaxWidth (Get-SafeWidth)
+    } catch { $script:LastWidth = -1 }
 }
 
 function Render-FullScreen {
     param($AllSlots, [string]$Mode, [bool]$IsRefreshing, [string]$Spinner, [string]$Note, [string]$InputBuf, [int]$Page)
     $maxW = Get-SafeWidth
     $script:LastWidth = $maxW
-    $totalPages = Get-PageCount -Total $AllSlots.Count -Size $pageSize
-    if ($Page -ge $totalPages) { $Page = $totalPages - 1 }
-    if ($Page -lt 0) { $Page = 0 }
-    $slice = Get-PageSlice -AllSlots $AllSlots -Page $Page -Size $pageSize
-
-    $bar = "=" * [Math]::Min($maxW, 118)
-    $modeLabel = switch ($Mode) {
-        "smart"   { "Умный (активным только Freehand [экономия RAM]; новым + chatgpt.com)" }
-        "both"    { "Chrome (chatgpt.com) + Freehand Web (обе вкладки)" }
-        "browser" { "Только Chrome (chatgpt.com) [без Freehand, минимум RAM]" }
+    $totalPages = Get-PageCount $AllSlots.Count $pageSize
+    $Page = [Math]::Max(0, [Math]::Min($Page, $totalPages - 1))
+    $slice = @(Get-PageSlice $AllSlots $Page $pageSize)
+    $label = switch ($Mode) {
+        'smart'   { 'Умный: Freehand, для новых также ChatGPT' }
+        'both'    { 'Freehand и ChatGPT' }
+        'browser' { 'Только ChatGPT в Chrome' }
+        default   { $Mode }
     }
 
     try { Clear-Host } catch {}
-    Write-SafeLine -Text $bar -MaxWidth $maxW -Color ([ConsoleColor]::Cyan)
-    Write-SafeLine -Text "  Freehand + ChatGPT: пульт профилей (лимиты 5ч / Нед и сброс)   |   $UserDataDir" -MaxWidth $maxW -Color ([ConsoleColor]::Cyan)
-    Write-SafeLine -Text $bar -MaxWidth $maxW -Color ([ConsoleColor]::Cyan)
-    Write-SafeLine -Text "  Режим: $modeLabel" -MaxWidth $maxW -Color ([ConsoleColor]::Yellow)
-    try { $script:RowMeta = [Console]::CursorTop } catch { $script:RowMeta = 4 }
-    Render-MetaLine -IsRefreshing:$IsRefreshing -Spinner $Spinner -MaxWidth $maxW -Page $Page -TotalPages $totalPages
-    Write-Host ""
-    try { $script:RowSlotsStart = [Console]::CursorTop } catch { $script:RowSlotsStart = 6 }
+    # Координаты после очистки; ввод без перевода строки.
+    $script:RowMeta = 1
+    $script:RowSlotsStart = 4
+    $script:RowNote = $script:RowSlotsStart + $pageSize + 7
+    $script:RowPrompt = $script:RowNote + 1
+    Write-SafeLine " Freehand  |  Режим: $label" $maxW White
+    Render-MetaLine $IsRefreshing $Spinner $maxW $Page $totalPages
+    Write-SafeLine '' $maxW
+    Write-SlotHeader $maxW
     for ($row = 0; $row -lt $pageSize; $row++) {
         if ($row -lt $slice.Count) {
-            Write-SlotLine -SlotObj $slice[$row] -IsRefreshing:$IsRefreshing -Spinner $Spinner -MaxWidth $maxW
+            Write-SlotLine $slice[$row] $IsRefreshing $Spinner $maxW
         } else {
-            Write-SafeLine -Text "" -MaxWidth $maxW -Color ([ConsoleColor]::Gray)
+            Write-SafeLine '' $maxW
         }
     }
-    Write-Host ""
-    Write-SafeLine -Text "  Действия:" -MaxWidth $maxW -Color ([ConsoleColor]::White)
-    Write-SafeLine -Text "   [1..$($script:SlotCount)]  Открыть слот по номеру        [N/Enter] Следующий настроенный слот" -MaxWidth $maxW -Color ([ConsoleColor]::Gray)
-    Write-SafeLine -Text "   [E]      Следующий ПУСТОЙ слот         [A]       Подгрузить все настроенные" -MaxWidth $maxW -Color ([ConsoleColor]::Gray)
-    Write-SafeLine -Text "   [L/LN]   Подключить лимиты (L или L1)  [R]       Обновить статусы и лимиты (в фоне)" -MaxWidth $maxW -Color ([ConsoleColor]::Gray)
-    Write-SafeLine -Text "   [+/+N]   Добавить слоты (+5 или +N)    [S N]     Задать число слотов (напр. S 25)" -MaxWidth $maxW -Color ([ConsoleColor]::Gray)
-    $pageHint = if ($totalPages -gt 1) { "  [< / >] Страницы" } else { "" }
-    Write-SafeLine -Text "   [M]      Режим RAM   [X/XN] Стоп Freehand   [Q] Выход (окна останутся)$pageHint" -MaxWidth $maxW -Color ([ConsoleColor]::Gray)
-    try { $script:RowNote = [Console]::CursorTop } catch { $script:RowNote = 23 }
-    Render-NoteLine -Note $Note -MaxWidth $maxW
-    try { $script:RowPrompt = [Console]::CursorTop } catch { $script:RowPrompt = 24 }
-    Render-PromptLine -InputBuf $InputBuf -MaxWidth $maxW
+    Write-SafeLine ('-' * $maxW) $maxW DarkGray
+    Write-SafeLine " [1..$script:SlotCount] Открыть слот     [N/Enter] Следующий настроенный    [E] Пустой" $maxW
+    Write-SafeLine ' [A] Все настроенные       [M] Сменить режим                [R] Обновить' $maxW
+    Write-SafeLine ' [L/L3] Подключить лимиты  [X] Стоп всех серверов           [X3] Стоп №3' $maxW
+    Write-SafeLine ' [+/+3] Добавить 5 или 3   [S 25] Задать число слотов       [Esc] Стереть' $maxW
+    Write-SafeLine ' [← →] или [< >] Страницы  [Q] Выйти, оставив окна открытыми' $maxW Cyan
+    Write-SafeLine ' ФОН = окно закрыто, сервер работает. Введите номер, чтобы вернуться.' $maxW DarkGray
+    Render-NoteLine $Note $maxW
+    Render-PromptLine $InputBuf $maxW
 }
+
 
 function Update-InPlace {
     param($AllSlots, [bool]$IsRefreshing, [string]$Spinner, [string]$Note, [string]$InputBuf, [int]$Page)
@@ -631,7 +781,7 @@ function Update-InPlace {
     $totalPages = Get-PageCount -Total $AllSlots.Count -Size $pageSize
     if ($Page -ge $totalPages) { $Page = $totalPages - 1 }
     if ($Page -lt 0) { $Page = 0 }
-    $slice = Get-PageSlice -AllSlots $AllSlots -Page $Page -Size $pageSize
+    $slice = @(Get-PageSlice -AllSlots $AllSlots -Page $Page -Size $pageSize)
     try {
         [Console]::CursorVisible = $false
         [Console]::SetCursorPosition(0, $script:RowMeta)
@@ -661,6 +811,7 @@ try {
     $inputBuf = ""
     $lastPollCache = [DateTime]::UtcNow
     $lastSpinTick = [DateTime]::UtcNow
+    $lastWindowCheck = [DateTime]::MinValue
 
     while ($true) {
         $choice = $null
@@ -684,7 +835,6 @@ try {
 
                 if ($justFinished) {
                     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-                    foreach ($s in $slots) { if ($s.Running) { $script:OpenedSlots[$s.Slot] = $true } }
                     $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
                     $lastUpdated = (Get-Date).ToString("HH:mm:ss")
                     Update-InPlace -AllSlots $slots -IsRefreshing:$false -Spinner "|" -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
@@ -692,7 +842,6 @@ try {
                 } elseif ($stillRefreshing) {
                     if (($nowUtc - $lastPollCache).TotalMilliseconds -ge 1200) {
                         $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-                        foreach ($s in $slots) { if ($s.Running) { $script:OpenedSlots[$s.Slot] = $true } }
                         $lastPollCache = $nowUtc
                     }
                     if (($nowUtc - $lastSpinTick).TotalMilliseconds -ge 200) {
@@ -702,6 +851,21 @@ try {
                     }
                 }
 
+                # Window checks are native to Windows. Only recheck the WSL cache while
+                # waiting for a newly launched server (bounded to 15 seconds).
+                if (($nowUtc - $lastWindowCheck).TotalMilliseconds -ge 900) {
+                    $lastWindowCheck = $nowUtc
+                    if ($nowUtc -ge $script:RecheckServersAt) {
+                        $script:RecheckServersAt = [datetime]::MaxValue
+                        $slots = @(Get-SlotsState -Count $script:SlotCount -CacheOnly)
+                        $changed = $true
+                    } else {
+                        $changed = Update-ProfileWindows $slots (Get-ProfileWindows) $nowUtc
+                    }
+                    if ($changed -or (Get-SafeWidth) -ne $script:LastWidth) {
+                        Update-InPlace -AllSlots $slots -IsRefreshing:$stillRefreshing -Spinner $spinnerFrames[$spinIdx] -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
+                    }
+                }
                 if ([Console]::KeyAvailable) {
                     $k = [Console]::ReadKey($true)
                     if ($k.Key -eq [ConsoleKey]::Enter) {
@@ -725,17 +889,14 @@ try {
                     } elseif ($k.Key -eq [ConsoleKey]::Backspace) {
                         if ($inputBuf.Length -gt 0) {
                             $inputBuf = $inputBuf.Substring(0, $inputBuf.Length - 1)
-                            [Console]::SetCursorPosition(0, $script:RowPrompt)
-                            Render-PromptLine -InputBuf $inputBuf -MaxWidth (Get-SafeWidth)
+                            Update-PromptInput $inputBuf
                         }
                     } elseif ($k.Key -eq [ConsoleKey]::Escape) {
                         $inputBuf = ""
-                        [Console]::SetCursorPosition(0, $script:RowPrompt)
-                        Render-PromptLine -InputBuf $inputBuf -MaxWidth (Get-SafeWidth)
+                        Update-PromptInput $inputBuf
                     } elseif (-not [char]::IsControl($k.KeyChar) -and $inputBuf.Length -lt 16) {
                         $inputBuf += $k.KeyChar
-                        [Console]::SetCursorPosition(0, $script:RowPrompt)
-                        Render-PromptLine -InputBuf $inputBuf -MaxWidth (Get-SafeWidth)
+                        Update-PromptInput $inputBuf
                     }
                 } else {
                     Start-Sleep -Milliseconds 60
@@ -748,7 +909,9 @@ try {
         }
 
         if ([string]::IsNullOrWhiteSpace($choice)) { $choice = "N" }
+        [void](Update-ProfileWindows $slots (Get-ProfileWindows))
         $up = $choice.ToUpperInvariant()
+        if ($up -match '[0-9]{4,}') { $up = 'INVALID' }
         $needFullRedraw = $false
         $statusNote = ""
 
@@ -790,7 +953,7 @@ try {
                     $statusNote = "Допустимое количество слотов: от 1 до 500."
                 } else {
                     $highestActive = 0
-                    foreach ($s in $slots) { if ($s.SignedIn -or $s.Running) { $highestActive = $s.Slot } }
+                    foreach ($s in $slots) { if ($s.SignedIn -or $s.Running -or $s.WindowState -in 'open','starting') { $highestActive = $s.Slot } }
                     if ($want -lt $highestActive) {
                         $want = $highestActive
                         $statusNote = "Нельзя уменьшить ниже активного слота #$highestActive; установлено $want."
@@ -808,13 +971,13 @@ try {
                 }
             }
             '^N$' {
-                $nextSlot = $slots | Where-Object { $_.Configured -and -not $script:OpenedSlots.ContainsKey($_.Slot) } | Select-Object -First 1
+                $nextSlot = $slots | Where-Object { $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
                 if ($nextSlot) {
                     $statusNote = Open-Slot -Slot $nextSlot.Slot -Mode $mode -AlreadyRunning:([bool]$nextSlot.Running) -SignedIn:([bool]$nextSlot.SignedIn)
                     $pageIdx = [int][Math]::Floor(($nextSlot.Slot - 1) / $pageSize)
                     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
                 } else {
-                    $emptySlot = $slots | Where-Object { -not $_.Configured } | Select-Object -First 1
+                    $emptySlot = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
                     if ($emptySlot) {
                         $statusNote = "Все настроенные уже открыты. Нажмите E, чтобы открыть пустой слот #$($emptySlot.Slot)."
                     } else {
@@ -823,7 +986,7 @@ try {
                 }
             }
             '^E$' {
-                $emptySlot = $slots | Where-Object { -not $_.Configured -and -not $script:OpenedSlots.ContainsKey($_.Slot) } | Select-Object -First 1
+                $emptySlot = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
                 if ($emptySlot) {
                     $statusNote = Open-Slot -Slot $emptySlot.Slot -Mode $mode -AlreadyRunning:([bool]$emptySlot.Running) -SignedIn:$false
                     $pageIdx = [int][Math]::Floor(($emptySlot.Slot - 1) / $pageSize)
@@ -833,7 +996,7 @@ try {
                 }
             }
             '^A$' {
-                $toOpen = @($slots | Where-Object { $_.Configured -and -not $script:OpenedSlots.ContainsKey($_.Slot) })
+                $toOpen = @($slots | Where-Object { $_.Configured -and (Test-SlotAvailable $_) })
                 if ($toOpen.Count -eq 0) {
                     $statusNote = "Все настроенные слоты уже открыты."
                 } else {
@@ -890,7 +1053,8 @@ try {
             }
             '^X$' {
                 Stop-FreehandSlot -Target "all"
-                $script:OpenedSlots.Clear()
+                $script:StartingSlots.Clear()
+                $script:StartingServers.Clear()
                 $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
                 $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
                 $statusNote = "Все фоновые серверы Freehand остановлены."
@@ -901,7 +1065,8 @@ try {
                     $statusNote = "Слот #$n вне диапазона 1..$($script:SlotCount)."
                 } else {
                     Stop-FreehandSlot -Target "$n"
-                    $script:OpenedSlots.Remove($n)
+                    $script:StartingSlots.Remove($n)
+                    $script:StartingServers.Remove($n)
                     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
                     $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
                     $statusNote = "Сервер Freehand слота #$n остановлен."
@@ -909,7 +1074,6 @@ try {
             }
             '^R$' {
                 $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-                foreach ($s in $slots) { if ($s.Running) { $script:OpenedSlots[$s.Slot] = $true } }
                 $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
                 $lastUpdated = (Get-Date).ToString("HH:mm:ss")
                 if (Has-LinkedLimits $slots) {
