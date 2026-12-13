@@ -1,0 +1,68 @@
+#!/bin/sh
+# Universal dynamic slot runner: fh-slot <N> <web|cli|login|limits|browser> [args...]
+set -eu
+
+if [ $# -lt 1 ]; then
+    echo "Usage: fh-slot <slot-number> [web|cli|login|limits|browser] [args...]" >&2
+    exit 2
+fi
+
+SLOT="$1"
+shift
+case "$SLOT" in
+    ''|*[!0-9]*)
+        echo "Error: slot must be a positive integer, got '$SLOT'" >&2
+        exit 2
+        ;;
+esac
+if [ "$SLOT" -lt 1 ] || [ "$SLOT" -gt 500 ]; then
+    echo "Error: slot must be between 1 and 500" >&2
+    exit 2
+fi
+
+ACTION="${1:-web}"
+if [ $# -ge 1 ]; then
+    shift
+fi
+
+FH_DIR="$HOME/.freehand-$SLOT"
+CX_DIR="$FH_DIR/codex"
+mkdir -p "$FH_DIR"
+chmod 700 "$FH_DIR"
+
+export FH_SLOT="$SLOT"
+export FREEHAND_HOME="$FH_DIR"
+export CODEX_HOME="$CX_DIR"
+export BROWSER="$HOME/.local/bin/fh-open-browser"
+
+case "$ACTION" in
+    web)
+        exec "$HOME/.local/bin/freehand" web "$@"
+        ;;
+    cli)
+        exec "$HOME/.local/bin/freehand" "$@"
+        ;;
+    login)
+        exec "$HOME/.local/bin/freehand" login "$@"
+        ;;
+    limits)
+        mkdir -p "$CX_DIR"
+        chmod 700 "$CX_DIR"
+        if [ ! -f "$CX_DIR/config.toml" ]; then
+            printf 'cli_auth_credentials_store = "file"\n' > "$CX_DIR/config.toml"
+            chmod 600 "$CX_DIR/config.toml"
+        fi
+        "$HOME/.local/bin/codex" login "$@"
+        if [ -f "$CX_DIR/auth.json" ]; then
+            chmod 600 "$CX_DIR/auth.json"
+        fi
+        rm -f "$FH_DIR/limits-cache.json"
+        ;;
+    browser)
+        exec "$HOME/.local/bin/fh-open-browser" "${1:-https://chatgpt.com}"
+        ;;
+    *)
+        echo "Error: unknown action '$ACTION' (expected web|cli|login|limits|browser)" >&2
+        exit 2
+        ;;
+esac

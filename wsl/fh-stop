@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Safely stop one or all running Freehand web servers by matching exact FREEHAND_HOME."""
+from __future__ import annotations
+
+import glob
+import os
+import signal
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    arg = sys.argv[1] if len(sys.argv) > 1 else "all"
+    want_home = None if arg == "all" else str(Path.home() / f".freehand-{int(arg)}")
+    stopped = []
+
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            cmd = Path(p).read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
+            if "freehand" in cmd and " web" in cmd:
+                env_raw = Path(p).with_name("environ").read_bytes().split(b"\x00")
+                fh = None
+                for item in env_raw:
+                    if item.startswith(b"FREEHAND_HOME="):
+                        fh = item.split(b"=", 1)[1].decode("utf-8", "ignore")
+                        break
+                if fh and (want_home is None or fh == want_home):
+                    pid = int(Path(p).parent.name)
+                    os.kill(pid, signal.SIGTERM)
+                    stopped.append((pid, fh))
+        except OSError:
+            pass
+
+    print(f"Stopped {len(stopped)} process(es).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

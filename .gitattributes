@@ -1,0 +1,8 @@
+# Keep Linux/WSL scripts strictly LF so Windows git clone (autocrlf=true) never breaks them
+wsl/* text eol=lf
+*.sh text eol=lf
+
+# Keep Windows scripts CRLF
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf

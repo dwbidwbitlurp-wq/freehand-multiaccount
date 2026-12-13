@@ -1,0 +1,3 @@
+#!/bin/sh
+# Quiet background limits refresher (updates per-slot limits-cache.json atomically).
+exec "$HOME/.local/bin/fh-slots-json" --fresh "$@" >/dev/null 2>&1

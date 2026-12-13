@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Read Freehand multi-account slot states and optional Codex rate limits as JSON."""
+from __future__ import annotations
+
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+CACHE_TTL_S = 60.0
+RPC_TIMEOUT_S = 12.0
+MAX_WORKERS = 2
+CODEX_BIN = str(Path.home() / ".local" / "bin" / "codex")
+CONFIG_ENV = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "freehand-multi" / "config.env"
+
+
+def parse_args(argv: list[str]) -> tuple[int | None, bool, bool, bool]:
+    count: int | None = None
+    fresh = "--fresh" in argv
+    no_limits = "--no-limits" in argv
+    cache_only = "--cache-only" in argv
+    for i, a in enumerate(argv):
+        if a == "--count" and i + 1 < len(argv):
+            try:
+                count = max(1, min(500, int(argv[i + 1])))
+            except ValueError:
+                pass
+        elif a.startswith("--count="):
+            try:
+                count = max(1, min(500, int(a.split("=", 1)[1])))
+            except ValueError:
+                pass
+    return count, fresh, no_limits, cache_only
+
+
+def read_default_slot_count() -> int:
+    if CONFIG_ENV.is_file():
+        try:
+            for line in CONFIG_ENV.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = re.match(r"^\s*FH_SLOT_COUNT=['\"]?(\d+)['\"]?\s*$", line)
+                if m:
+                    return max(1, min(500, int(m.group(1))))
+        except OSError:
+            pass
+    return 10
+
+
+def read_freehand_auth(slot_dir: Path) -> tuple[bool, str, str, list[str]]:
+    auth_file = slot_dir / "auth.json"
+    try:
+        data = json.loads(auth_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "", "", []
+    if not isinstance(data, dict):
+        return False, "", "", []
+    active_key = data.get("active")
+    accounts = data.get("accounts") if isinstance(data.get("accounts"), dict) else {}
+    acct = accounts.get(active_key) if active_key else None
+    signed = bool(isinstance(acct, dict) and acct.get("refresh_token"))
+    email = str(acct.get("email") or acct.get("subject") or "") if signed else ""
+    plan = str(acct.get("plan") or "") if signed else ""
+    keys_obj = data.get("api_keys") if isinstance(data.get("api_keys"), dict) else {}
+    api_keys = sorted(k for k, v in keys_obj.items() if isinstance(v, str) and v)
+    return signed, email, plan, api_keys
+
+
+def write_private_json(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def parse_windows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for key in ("primary", "secondary"):
+        w = snapshot.get(key)
+        if not isinstance(w, dict) or not isinstance(w.get("usedPercent"), (int, float)):
+            continue
+        used = max(0.0, min(100.0, float(w["usedPercent"])))
+        rem = round(max(0.0, 100.0 - used), 1)
+        mins = w.get("windowDurationMins")
+        resets = w.get("resetsAt")
+        out.append({
+            "id": key,
+            "minutes": int(mins) if isinstance(mins, (int, float)) and mins > 0 else None,
+            "used_percent": round(used, 1),
+            "remaining_percent": rem,
+            "resets_at": float(resets) if isinstance(resets, (int, float)) and resets > 0 else None,
+        })
+    return out
+
+
+def read_cached_limits(slot_dir: Path) -> dict[str, Any]:
+    codex_dir = slot_dir / "codex"
+    auth_file = codex_dir / "auth.json"
+    cache_file = slot_dir / "limits-cache.json"
+    if not auth_file.is_file():
+        return {"state": "unlinked"}
+    if not os.access(CODEX_BIN, os.X_OK):
+        return {"state": "missing", "detail": "codex CLI not found"}
+    if cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict):
+                cached["stale"] = (time.time() - float(cached.get("checked") or 0)) >= CACHE_TTL_S
+                return cached
+        except (OSError, ValueError):
+            pass
+    return {"state": "pending", "stale": True}
+
+
+def fetch_codex_limits(slot_dir: Path, fresh: bool) -> dict[str, Any]:
+    codex_dir = slot_dir / "codex"
+    auth_file = codex_dir / "auth.json"
+    cache_file = slot_dir / "limits-cache.json"
+
+    if not auth_file.is_file():
+        return {"state": "unlinked"}
+    if not os.access(CODEX_BIN, os.X_OK):
+        return {"state": "missing", "detail": "codex CLI not found"}
+
+    now = time.time()
+    if not fresh and cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and now - float(cached.get("checked") or 0) < CACHE_TTL_S:
+                cached["stale"] = False
+                return cached
+        except (OSError, ValueError):
+            pass
+
+    env = os.environ.copy()
+    env["CODEX_HOME"] = str(codex_dir)
+    proc = None
+    timer = None
+    try:
+        proc = subprocess.Popen(
+            [CODEX_BIN, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        timer = threading.Timer(RPC_TIMEOUT_S, proc.kill)
+        timer.start()
+
+        def send(obj: dict[str, Any]) -> None:
+            assert proc.stdin is not None
+            proc.stdin.write(json.dumps(obj) + "\n")
+            proc.stdin.flush()
+
+        def recv(want_id: int) -> dict[str, Any]:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == want_id:
+                    return msg
+            raise OSError("codex app-server closed before answering")
+
+        send({
+            "id": 0,
+            "method": "initialize",
+            "params": {"clientInfo": {"name": "freehand-multiaccount", "title": "Freehand Multi-Account", "version": "1.0.0"}},
+        })
+        recv(0)
+        send({"method": "initialized"})
+        send({"id": 1, "method": "account/read", "params": {"refreshToken": True}})
+        acct_resp = recv(1)
+        send({"id": 2, "method": "account/rateLimits/read"})
+        lim_resp = recv(2)
+    except (OSError, ValueError) as exc:
+        res = {"state": "error", "detail": str(exc)[:160], "checked": now, "stale": False}
+        write_private_json(cache_file, res)
+        return res
+    finally:
+        if timer:
+            timer.cancel()
+        if proc:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+
+    acct_obj = (acct_resp.get("result") or {}).get("account") or {}
+    codex_email = str(acct_obj.get("email") or "")
+    if "error" in lim_resp:
+        msg = str((lim_resp.get("error") or {}).get("message") or "")
+        lo = msg.lower()
+        st = "signed_out" if any(k in lo for k in ("401", "unauthorized", "not logged in", "auth")) else "error"
+        res = {
+            "state": st,
+            "codex_email": codex_email,
+            "detail": msg.splitlines()[0][:160] if msg else "",
+            "checked": now,
+            "stale": False,
+        }
+        write_private_json(cache_file, res)
+        return res
+
+    result = lim_resp.get("result") or {}
+    snapshot = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits") or {}
+    windows = parse_windows(snapshot)
+    plan = str(snapshot.get("planType") or acct_obj.get("planType") or "")
+    if not windows:
+        res = {
+            "state": "error",
+            "codex_email": codex_email,
+            "plan": plan,
+            "detail": "no rate limits returned",
+            "checked": now,
+            "stale": False,
+        }
+    else:
+        res = {
+            "state": "ok",
+            "codex_email": codex_email,
+            "plan": plan,
+            "windows": windows,
+            "checked": now,
+            "stale": False,
+        }
+    write_private_json(cache_file, res)
+    return res
+
+
+def scan_running_web() -> dict[str, int]:
+    running: dict[str, int] = {}
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            cmd = Path(p).read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
+            if "freehand" in cmd and " web" in cmd:
+                env_raw = Path(p).with_name("environ").read_bytes().split(b"\x00")
+                fh = None
+                for item in env_raw:
+                    if item.startswith(b"FREEHAND_HOME="):
+                        fh = item.split(b"=", 1)[1].decode("utf-8", "ignore")
+                        break
+                if fh:
+                    running[fh] = int(Path(p).parent.name)
+        except OSError:
+            pass
+    return running
+
+
+def main() -> int:
+    req_count, fresh, no_limits, cache_only = parse_args(sys.argv[1:])
+    home = Path.home()
+    running = scan_running_web()
+
+    count = req_count if req_count is not None else read_default_slot_count()
+    # Never hide an existing active slot above configured count
+    for entry in home.glob(".freehand-*"):
+        m = re.match(r"^\.freehand-(\d+)$", entry.name)
+        if m:
+            idx = int(m.group(1))
+            if idx <= 500 and ((entry / "auth.json").is_file() or str(entry) in running):
+                count = max(count, idx)
+
+    slots: list[dict[str, Any]] = []
+    for i in range(1, count + 1):
+        d = home / f".freehand-{i}"
+        signed, email, plan, keys = read_freehand_auth(d)
+        slots.append({
+            "slot": i,
+            "freehand_home": str(d),
+            "signed_in": signed,
+            "email": email,
+            "plan": plan,
+            "api_keys": keys,
+            "running": str(d) in running,
+            "pid": running.get(str(d)),
+            "limits": {"state": "unlinked"},
+        })
+
+    if cache_only:
+        for s in slots:
+            s["limits"] = read_cached_limits(Path(s["freehand_home"]))
+    elif not no_limits:
+        linked_indices = [
+            idx for idx, s in enumerate(slots)
+            if (Path(s["freehand_home"]) / "codex" / "auth.json").is_file()
+        ]
+        if linked_indices:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+                futs = {
+                    pool.submit(fetch_codex_limits, Path(slots[idx]["freehand_home"]), fresh): idx
+                    for idx in linked_indices
+                }
+                for fut, idx in futs.items():
+                    try:
+                        slots[idx]["limits"] = fut.result()
+                    except Exception as exc:
+                        slots[idx]["limits"] = {"state": "error", "detail": str(exc)[:160]}
+
+    print(json.dumps(slots, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

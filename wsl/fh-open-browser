@@ -1,0 +1,46 @@
+#!/bin/sh
+# Launches a Windows Chromium browser (Chrome / Edge / Brave) in an isolated profile for FH_SLOT.
+set -eu
+
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/freehand-multi/config.env"
+if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE"
+fi
+
+SLOT="${FH_SLOT:-1}"
+BROWSER_BIN="${FH_BROWSER_LINUX:-}"
+USER_DATA_WIN="${FH_CHROME_USER_DATA_WIN:-}"
+
+if [ -z "$BROWSER_BIN" ] || [ ! -x "$BROWSER_BIN" ]; then
+    for candidate in \
+        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" \
+        "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe" \
+        "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \
+        "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe" \
+        "/mnt/c/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe"; do
+        if [ -x "$candidate" ]; then
+            BROWSER_BIN="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -z "$BROWSER_BIN" ] || [ ! -x "$BROWSER_BIN" ]; then
+    echo "Error: No supported Chromium browser executable found. Check $CONFIG_FILE" >&2
+    exit 1
+fi
+
+if [ -z "$USER_DATA_WIN" ]; then
+    WIN_PROFILE="$(cmd.exe /c "echo %USERPROFILE%" 2>/dev/null | tr -d '\r' || true)"
+    USER_DATA_WIN="${WIN_PROFILE:-C:\\Freehand}\\Freehand\\browsers\\chrome"
+fi
+
+nohup "$BROWSER_BIN" \
+    --user-data-dir="$USER_DATA_WIN" \
+    --profile-directory="Freehand-$SLOT" \
+    --no-first-run \
+    --no-default-browser-check \
+    "$@" </dev/null >/dev/null 2>&1 &
+sleep 0.5
+exit 0

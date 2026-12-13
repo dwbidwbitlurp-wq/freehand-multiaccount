@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Display Freehand multi-account statuses, hourly/weekly limits, and reset timers."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def fmt_label(mins: int | None) -> str:
+    if not mins:
+        return "win"
+    if mins == 10080:
+        return "7d"
+    if mins % 1440 == 0:
+        return f"{mins // 1440}d"
+    if mins % 60 == 0:
+        return f"{mins // 60}h"
+    return f"{mins}m"
+
+
+def fmt_left(resets_at: float | None, now: float) -> str:
+    if not resets_at:
+        return "?"
+    sec = int(resets_at - now)
+    if sec <= 0:
+        return "reset"
+    days, rem = divmod(sec, 86400)
+    hrs, rem = divmod(rem, 3600)
+    mins = rem // 60
+    if days > 0:
+        return f"{days}d {hrs}h"
+    if hrs > 0:
+        return f"{hrs}h {mins}m"
+    return f"{max(1, mins)}m"
+
+
+def main() -> int:
+    args = [str(Path.home() / ".local" / "bin" / "fh-slots-json"), *sys.argv[1:]]
+    slots = json.loads(subprocess.check_output(args, text=True))
+    now = time.time()
+
+    for s in slots:
+        i = s["slot"]
+        who = s["email"] if s["signed_in"] else "Not signed in"
+        run_tag = " [ON]" if s["running"] else ""
+        lim = s.get("limits") or {}
+        st = lim.get("state")
+        if st == "ok":
+            parts = []
+            for w in lim.get("windows") or []:
+                lbl = fmt_label(w.get("minutes"))
+                rem = w.get("remaining_percent")
+                rst = fmt_left(w.get("resets_at"), now)
+                if rem is not None and rem <= 0:
+                    parts.append(f"{lbl}: LIMIT (reset {rst})")
+                else:
+                    parts.append(f"{lbl}: {int(round(rem))}% left ({rst})")
+            lim_str = " | ".join(parts)
+            if lim.get("plan"):
+                lim_str = f"[{lim['plan']}] " + lim_str
+            ce = (lim.get("codex_email") or "").strip().lower()
+            fe = (s.get("email") or "").strip().lower()
+            if ce and fe and ce != fe:
+                lim_str += f" [!] account mismatch ({ce})"
+        elif st == "unlinked":
+            lim_str = f"Limits: not linked (fh-slot {i} limits)" if s["signed_in"] else ""
+        elif st == "signed_out":
+            lim_str = f"Limits: re-login required (fh-slot {i} limits)"
+        elif st == "pending":
+            lim_str = "Limits: pending (--fresh)"
+        elif st == "error":
+            lim_str = f"Limits: error ({lim.get('detail') or '?'})"
+        else:
+            lim_str = ""
+        right = f"  |  {lim_str}" if lim_str else ""
+        print(f"[{i:2d}] {who:<36}{run_tag:<5}{right}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,27 @@
+# Local user configuration & runtime data (NEVER commit)
+config.json
+config.env
+*.local.json
+session-state.json
+limits-cache.json
+
+# Credentials, keys & browser profiles (NEVER commit)
+auth.json
+*.auth.json
+*token*
+*.key
+*.pem
+browsers/
+.freehand-*/
+.codex/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+__pycache__/
+*.pyc
+.vscode/
+.idea/
