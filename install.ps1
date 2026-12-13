@@ -13,6 +13,10 @@
     Target WSL2 Linux distribution (auto-detected if omitted).
 .PARAMETER BrowserExe
     Path to Chrome / Edge / Brave executable (auto-detected if omitted).
+.PARAMETER ChatMode
+    Keep (default; Shared on a fresh install), Isolated, Agents or Shared.
+    Shared enables agents and a common chat history for ALL FH Menu slots in this distro.
+    Chat content, attachments, command results, archiving and deletion are shared.
 .PARAMETER SkipWslBinaries
     Skip installing Freehand and Codex binaries inside WSL2 (updates scripts & config only).
 #>
@@ -21,7 +25,9 @@ param(
     [int]$SlotCount = 10,
     [string]$WslDistro = "",
     [string]$BrowserExe = "",
-    [switch]$SkipWslBinaries
+    [switch]$SkipWslBinaries,
+    [ValidateSet("Keep", "Isolated", "Agents", "Shared")]
+    [string]$ChatMode = "Keep"
 )
 
 $ErrorActionPreference = "Stop"
@@ -151,6 +157,7 @@ $wslEnvContent = @(
 $wslEnvB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($wslEnvContent + "`n"))
 
 $skipFlag = if ($SkipWslBinaries) { "1" } else { "0" }
+$chatFlag = @("Keep", "Isolated", "Agents", "Shared") | Where-Object { $_ -eq $ChatMode }
 $wslSetup = @"
 set -eu
 CFG_DIR="`${XDG_CONFIG_HOME:-`$HOME/.config}/freehand-multi"
@@ -158,7 +165,7 @@ mkdir -p "`$CFG_DIR"
 chmod 700 "`$CFG_DIR"
 echo '$wslEnvB64' | base64 -d > "`$CFG_DIR/config.env"
 chmod 600 "`$CFG_DIR/config.env"
-FH_SKIP_BINARIES='$skipFlag' FH_SLOT_COUNT='$SlotCount' sh '$WslRepoDir/install-wsl.sh'
+FH_CHAT_MODE='$chatFlag' FH_SKIP_BINARIES='$skipFlag' FH_SLOT_COUNT='$SlotCount' sh '$WslRepoDir/install-wsl.sh'
 "@ -replace "`r`n", "`n"
 $wslSetupB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($wslSetup))
 

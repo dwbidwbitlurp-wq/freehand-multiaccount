@@ -1,0 +1,224 @@
+"""Launcher for interactive FH Menu profiles; the installed Freehand files stay unchanged."""
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+
+def web(pending, common):
+    from agents_panel import agents
+    from freehand import control, server
+    from freehand.runtime.agent import SessionBusy
+    from shared import migrate, shared, slot, writer
+
+    original = server.Handler.post
+    send, work = control.Controller.send, control.Controller.work
+    listed = server.Hub.listed_sessions
+    original_row = server.Hub.row
+
+    def row(hub, info):
+        data = original_row(hub, info)
+        data["fhOrigin"] = info.get("fh_origin") or (info.get("meta") or {}).get("fh_slot")
+        return data
+
+    server.Hub.row = row
+
+    def list_chats(hub):
+        nonlocal pending
+        if pending:
+            pending = migrate()
+        return listed(hub)
+
+    def post(handler, parts, data):
+        if parts == ["api", "fh-agents"]:
+            try:
+                return agents(
+                    data.get("id"),
+                    data.get("action", "list"),
+                    data.get("name"),
+                    data.get("slot"),
+                    data.get("legacy", False),
+                )
+            except (OSError, ValueError) as exc:
+                raise server.ApiError(409, str(exc)) from None
+        if (
+            len(parts) == 4
+            and parts[:2] == ["api", "sessions"]
+            and parts[3]
+            in (
+                "delete",
+                "undo",
+                "rewind",
+                "branch",
+                "revert-files",
+                "put-back",
+                "config",
+                "title",
+                "flag",
+            )
+        ):
+            c = handler.hub.controller(parts[2])
+            if shared(c.dir) and not (parts[3] == "config" and c.busy):
+                try:
+                    with writer(c.dir):
+                        c.agent.sync()
+                        return original(handler, parts, data)
+                except (ValueError, SessionBusy) as exc:
+                    raise server.ApiError(409, str(exc)) from None
+        return original(handler, parts, data)
+
+    def guarded(self, *a, **kw):
+        if not shared(self.dir):
+            return send(self, *a, **kw)
+        with self.lock:
+            if self.busy:
+                return send(self, *a, **kw)
+            try:
+                lease = writer(self.dir)
+            except (ValueError, SessionBusy) as exc:
+                raise control.ControlError(str(exc)) from None
+            try:
+                self.agent._fh_lease = lease
+                self.agent.sync()
+                if self.journal_size != self._journal_size():
+                    self.journal_size = self._journal_size()
+                    self.elsewhere = False
+                    self.emit(
+                        {
+                            "type": "external",
+                            "state": self.state(),
+                            "history": control.history(self.dir),
+                            "done": True,
+                        }
+                    )
+                result = send(self, *a, **kw)
+            except BaseException:
+                self.agent._fh_lease = None
+                lease.close()
+                raise
+            return result
+
+    def protected(self, *a, **kw):
+        lease = getattr(self.agent, "_fh_lease", None)
+        try:
+            return work(self, *a, **kw)
+        finally:
+            if lease:
+                with self.lock:
+                    if self.agent._fh_lease is lease:
+                        self.agent._fh_lease = None
+                    lease.close()
+
+    if common:
+        control.Controller.send = guarded
+        control.Controller.work = protected
+    server.Handler.post = post
+    server.Hub.listed_sessions = list_chats
+
+    def inject(js, old, new):
+        if js.count(old) != 1:
+            raise RuntimeError("Freehand: изменился интерфейс " + old[:26])
+        return js.replace(old, new)
+
+    files = server.STATIC
+    app = files["/app.js"][0].decode()
+    panels = files["/panels.js"][0].decode()
+    marker = '    ["Rename", () => renameSession(id, title)],'
+    app = inject(app, marker, '    ["Субагенты", () => fhAgentsFrom(id)],\n' + marker)
+    if common:
+        app = inject(
+            app,
+            '["Delete", () => deleteSession(id, title), "danger"]',
+            '["Удалить из всех профилей…", () => deleteSession(id, title), "danger"]',
+        )
+        app = inject(
+            app,
+            'confirmDialog("Delete this session?"',
+            'confirmDialog("Удалить чат из всех профилей FH Menu?"',
+        )
+    app = inject(
+        app, "function drawSessionLists() {", "function drawSessionLists() {\n  fhTitleLabels();"
+    )
+    app = inject(
+        app,
+        '  if (s.pinned) {\n    const pin = icon("pin");',
+        '  fhDecorateName(name, s);\n  if (s.pinned) {\n    const pin = icon("pin");',
+    )
+    app = inject(
+        app,
+        "for (const s of sessions.slice(0, count)) box.append(sessionRow(s, when(s.updated)));",
+        "for (const s of sessions.slice(0, count)) if (!s.pinned || !view.overview?.pinned?.some(p=>p.id===s.id)) box.append(sessionRow(s, when(s.updated)));",
+    )
+    app += "\n" + (ROOT / "panel.js").read_text().replace("FH_ACTIVE_SLOT", str(slot())).replace(
+        "FH_CHAT_LABEL", "Общие" if common else "Личные"
+    )
+    panels = inject(
+        panels,
+        '$("more").after(workspaceButton, panelToggle);',
+        '$("more").after(workspaceButton, panelToggle); fhMount(panelToggle);',
+    )
+    anchor = '      overviewRow(tr("Files", "文件"), () => openPanel("files"), "file"),'
+    panels = inject(
+        panels,
+        anchor,
+        anchor
+        + """\n      ...(view.session ? [overviewRow("Субагенты", () => openPanel("agents"), "branch", "", "fh-overview-agents")] : []),""",
+    )
+    panels = inject(
+        panels,
+        "    drawChangeCount();\n    const quickButton",
+        "    drawChangeCount();\n    if (view.session) fhCountAgents();\n    const quickButton",
+    )
+    panels = inject(
+        panels, 'const TABS = [["changes",', 'const TABS = [["agents", "Агенты", "Агенты"], ["changes",'
+    )
+    panels = inject(
+        panels,
+        '    keep("freehand.panelTab", key);',
+        '    keep("freehand.panelTab", key);\n    if (key === "agents") return fhAgents();',
+    )
+    panels = inject(panels, "const shows = { changes:", "const shows = { agents: Boolean(sid), changes:")
+    for key, text in [("/app.js", app), ("/panels.js", panels)]:
+        files[key] = (text.encode(), files[key][1])
+    files["/panels.css"] = (
+        files["/panels.css"][0] + b"\n" + (ROOT / "panel.css").read_bytes(),
+        files["/panels.css"][1],
+    )
+
+
+def enable(browser=True):
+    import shared
+
+    common = os.environ.get("FH_CHAT_MODE") == "Shared"
+    pending = shared.enable() if common else shared.enable_agents_only()
+    if browser:
+        try:
+            web(pending, common)
+        except RuntimeError as err:
+            print("Панель недоступна:", err, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    from freehand import __version__, cli
+
+    if __version__ != "0.1.5":
+        print(
+            "FH Menu extension disabled: this Freehand version is unsupported. Opening private slot history.",
+            file=sys.stderr,
+        )
+        sys.exit(cli.main())
+    os.environ["FH_AGENT_HOST"] = str(os.getpid())
+    args = sys.argv[1:]
+    browser = args[:1] == ["web"]
+    # Non-interactive automation and login commands remain local to the slot.
+    if browser or not (
+        any(x in args for x in ("-p", "--print", "--help", "--version"))
+        or args[:1]
+        and args[0]
+        in ("login", "logout", "models", "mcp", "update", "doctor", "check", "skills", "gc", "status")
+    ):
+        enable(browser)
+    sys.exit(cli.main())

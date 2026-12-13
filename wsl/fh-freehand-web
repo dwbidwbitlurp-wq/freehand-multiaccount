@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""One foreground Freehand web server per FH Menu slot; reopen it without restarting.
+
+The private FIFO accepts only a one-byte wakeup. No URL or user data crosses it.
+The server handles requests during its normal service loop, not in a second daemon.
+"""
+
+import fcntl
+import os
+import runpy
+import stat
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+
+def reopen(pipe):
+    try:
+        fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISFIFO(info.st_mode) and info.st_uid == os.getuid():
+                return os.write(fd, b"O") == 1
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return False
+
+
+def serve(pipe, extension):
+    from freehand import cli, server
+
+    try:
+        os.mkfifo(pipe, 0o600)
+    except FileExistsError:
+        pass
+    fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    info = os.fstat(fd)
+    if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid():
+        sys.exit("Invalid slot reopen pipe.")
+    original = server.make_server
+
+    def make_server(*args, **kwargs):
+        httpd, hub = original(*args, **kwargs)
+        service = httpd.service_actions
+        opening = None
+
+        def tick():
+            nonlocal opening
+            service()
+            try:
+                request = os.read(fd, 4096)
+            except BlockingIOError:
+                return
+            if b"O" in request and not (opening and opening.is_alive()):
+                opening = threading.Thread(
+                    target=webbrowser.open, args=(server.address(httpd, hub),), daemon=True
+                )
+                opening.start()
+
+        httpd.service_actions = tick
+        return httpd, hub
+
+    server.make_server = make_server
+    try:
+        if extension:
+            runpy.run_path(str(extension), run_name="__main__")
+        return cli.main()
+    finally:
+        os.close(fd)
+        pipe.unlink(missing_ok=True)
+
+
+def main():
+    slot = int(os.environ["FH_SLOT"])
+    folder = Path.home() / f".freehand-{slot}"
+    if not 1 <= slot <= 500 or str(folder) != os.environ.get("FREEHAND_HOME"):
+        sys.exit("Invalid FH Menu slot")
+    pipe = folder / ".menu-reopen"
+    if sys.argv[1:] == ["reopen"]:
+        return 0 if reopen(pipe) else 3
+    extension = None
+    if os.environ.get("FH_CHAT_MODE") in ("Shared", "Agents"):
+        extension = Path.home() / ".local/share/fh-agents/freehand-web.py"
+    # Explicit JSON, daemon, or port arguments keep the upstream CLI semantics.
+    if sys.argv[1:] != ["web"]:
+        if extension:
+            runpy.run_path(str(extension), run_name="__main__")
+        from freehand import cli
+
+        return cli.main()
+    with (folder / ".menu-web.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0 if reopen(pipe) else 3
+        return serve(pipe, extension)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

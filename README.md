@@ -4,9 +4,11 @@ English | [Русский (README.ru.md)](README.ru.md)
 
 Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://github.com/microsoft/FreeHand) on Windows + WSL2 — with isolated browser profiles, dynamic slot scaling (10 slots by default, expandable to any number up to 500), non-blocking live **5-hour & weekly rate limits + reset countdowns**, and low RAM usage.
 
+> **New installs share chat history across all FH Menu slots.** For separate histories use `-ChatMode Agents` or `-ChatMode Isolated`. [How it works](#shared-chats-and-subagents)
+
 ## Features
 
-- **Full local isolation per account slot:**
+- **Separate account and browser settings per slot:**
   - Separate `FREEHAND_HOME` (`~/.freehand-1`, `~/.freehand-2`, …, `~/.freehand-N`, mode `0700`) with `auth.json` (`0600`).
   - Separate `CODEX_HOME` (`~/.freehand-N/codex`, mode `0700`, `cli_auth_credentials_store = "file"`) for isolated per-account rate-limit checks.
   - Separate Chromium browser profiles (`Freehand-1`, `Freehand-2`, …, `Freehand-N`) sharing **one** lightweight browser process inside a dedicated `--user-data-dir` (does not touch your personal Chrome/Edge/Brave profile).
@@ -26,18 +28,10 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
 ## Console Manager Preview
 
 ```text
-=====================================================================================================
-  Freehand + ChatGPT: пульт профилей (лимиты 5ч / Нед и сброс)   |   C:\Users\<User>\Freehand\browsers\chrome
-=====================================================================================================
-  Режим: Умный (активным только Freehand [экономия RAM]; новым + chatgpt.com)
-  Свободно RAM: 4.12 ГБ   |   Слотов: 10   |   обновлено: 16:40:12
-
-  [ 1] account1@example.com                 [ВКЛ]  | [plus] 5ч: ост.100% (4ч 25м) | Нед: ост.84% (6д 1ч)
-  [ 2] account2@example.com                 [ВКЛ]  | [plus] 5ч: ост.76% (3ч 12м) | Нед: ост.65% (5д 22ч)
-  [ 3] account3@example.com                        | Лимиты: не подкл. (L3)
-  [ 4] Пустой слот (новый аккаунт)
-  ...
-  [10] Пустой слот (новый аккаунт)
+  № Окно       СРВ Профиль                   Лимиты и время до сброса
+  1 открыто    ВКЛ account1@example.com      Лимиты: ожидание (R)
+  2 закрыто    ФОН account2@example.com      Лимиты: ожидание (R)
+  3 закрыто    -   account3@example.com      Лимиты: не подкл. (L3)
 ```
 
 ## Requirements
@@ -67,9 +61,45 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
    ```
 3. Launch the interactive manager via **`Win + R` → `fh-menu`** (or double-click `Freehand-Manager.cmd` in your `DataDir`).
 
+## Shared chats and subagents
+
+**Fresh installations enable Shared mode automatically.** Open `fh-menu` and choose a slot as usual. In the Freehand UI, look for the **Общие · #N** badge. Start a chat in one slot and open the same chat in another. No export button, additional service or separate extension setup is required. Only one slot can write to a conversation at a time. This does not switch accounts automatically or transfer an in-flight response.
+
+| `-ChatMode` | Interactive history | Helpers and web panel |
+|---|---|---|
+| `Shared` | One local history across **all** slots in this WSL distribution and Linux user | Yes |
+| `Agents` | Private to each slot | Yes |
+| `Isolated` | Private to each slot | No (stock Freehand) |
+| `Keep` (default) | Keep the installed mode. Fresh: `Shared`. Pre-extension profiles: `Agents` to avoid unexpected disclosure. | Depends on mode |
+
+**Before enabling Shared:** all participating slots can read messages, attachments, command results and helper reports. Continuing a chat sends its working context to the selected slot's model/provider. Titles, archiving **and deletion** are shared too. Use `Agents` or `Isolated` for unrelated projects or accounts. Logins, browser profiles, model settings and individual worker processes stay separate.
+
+For an existing installation, finish active turns and stop the old servers with `X` in the manager. Pull the update and run the installer again in PowerShell, using the same `-DataDir` and `-WslDistro` if customized:
+
+```powershell
+git pull --ff-only
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -ChatMode Shared
+```
+
+Open the slots again. Shared mode imports previous interactive chats once, preserving the original files. Subsequent edits made in older isolated windows are **not** merged. Incoming profiles get their own model and project settings. Old snapshots for undo are not transferred. `freehand` outside the manager, `-p` automation and the ChatGPT website do not use the shared conversation list.
+
+### Helpers
+
+- Ask normally, or type `/agent Review the project without editing files` in a Freehand chat. The model can also discover `fh-agent --help` through its existing Bash tool. The extension adds a one-line hint, not a workflow.
+- Hover over the branch icon or the workspace overview in the upper right for a quick view. Click **Субагенты** to inspect tasks, public steps, model, effort, duration, calls, token counts and results. Only the launching profile can stop its own active helpers. The panel labels are in Russian.
+- Helpers share the project files, permissions and usage limits of the launching slot. They have separate contexts and do not receive the whole parent chat. Avoid overlapping edits. No model is called just to synchronize history.
+
+**Compatibility:** the extension uses internal interfaces of `freehand-ai==0.1.5` installed via `uv` (Python 3.12). Clean installs select that version; existing installations are not downgraded. If running a different version, use `-ChatMode Isolated`. The manager does not modify the installed Freehand package. Reinstalling with `-ChatMode Isolated` disables the extension without deleting the shared store. Restart servers after mode changes.
+
 ## Daily Usage
 
 ### Inside the Console Manager (`fh-menu`)
+
+The menu matches profiles by slot number to open Chromium browser windows on Windows. Minimized windows still count as open. `Окно` shows the window state and `СРВ` shows the Freehand server state.
+
+After you close a profile’s last window, its server may keep running in the background (`закрыто` / `ФОН`). Enter the same number again (`2` in the preview) to reopen the window **without `X`** or interrupting active tasks.
+
+If the server started before the update, you may need to restart it once. Wait for its tasks to finish, then enter `X2` followed by `2` for slot 2.
 
 | Key | Action |
 |---|---|

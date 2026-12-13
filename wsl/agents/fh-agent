@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""One command for Freehand's bash. No server, prompt patch, web port or account store."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+NAME = re.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+RUNNING = "running"
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def scope():
+    home = Path(os.environ.get("FREEHAND_HOME", "")).resolve()
+    chat = Path(os.environ.get("FREEHAND_SESSION", "")).resolve()
+    slot = re.fullmatch(r"\.freehand-([1-9][0-9]*)", home.name)
+    if not slot or home.parent != Path.home().resolve() or os.getenv("FH_SLOT", slot[1]) != slot[1]:
+        raise ValueError("Откройте диалог через FH Menu. Профиль не определён или не совпадает.")
+    common = chat.parent == Path.home() / ".freehand-shared/sessions"
+    if (
+        os.getenv("FH_AGENT_CHILD")
+        or (not common and chat.parent != home / "sessions")
+        or not (chat / "session.json").is_file()
+    ):
+        raise ValueError("Нужен основной диалог текущего слота; вложенный запуск отключён.")
+    if read(chat / "session.json")["id"] != chat.name or (chat / "agents").is_symlink():
+        raise ValueError("Некорректный каталог диалога.")
+    if common:
+        local = home / "fh-workers" / chat.name / "agents"
+        if local.resolve() != local:
+            raise ValueError("Перенаправленный каталог помощников.")
+        return local
+    return chat / "agents"
+
+
+def directory(root, name):
+    if not NAME.fullmatch(name) or (root / name).is_symlink():
+        raise ValueError("Имя: до 40 латинских букв, цифр, - или _, первый символ — буква или цифра.")
+    return root / name
+
+
+def status(d):
+    if not (d / "job.json").is_file():
+        raise ValueError("Агент не найден в этом чате: " + d.name)
+    with (d / "job.lock").open("rb") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return read(d / "job.json")
+        job = read(d / "job.json")
+        if job["state"] == RUNNING:
+            job.update(
+                state="error", reply="Процесс завершился без ответа. См. " + str(d / "runner.log")
+            )
+        return job
+
+
+def owner_fd(background):
+    # Foreground work ends with its invoking bash tool. A background job follows
+    # the Freehand host, not the short-lived login shell that started it.
+    pid = os.getpid()
+    try:
+        if background and os.getenv("FH_AGENT_HOST", "").isdigit():
+            return os.pidfd_open(int(os.environ["FH_AGENT_HOST"]))
+        if background:
+            while pid > 1:
+                rec = Path(f"/proc/{pid}/stat").read_text()
+                if rec.split("(", 1)[1].rsplit(")", 1)[0] == "freehand":
+                    break
+                pid = int(rec.rsplit(")", 1)[1].split()[1])
+            if pid <= 1:
+                return -1
+        return os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return -1
+
+
+def launch(d, cmd, task, effort):
+    if not task.strip():
+        raise ValueError("Задача не может быть пустой.")
+    resume = cmd == "ask"
+    if not resume:
+        d.parent.mkdir(exist_ok=True, parents=True)
+        try:
+            d.mkdir()
+        except FileExistsError:
+            raise ValueError(f"{d.name} уже есть: используйте ask или другое имя.") from None
+    elif not (d / "job.json").is_file():
+        raise ValueError(f"{d.name}: нет такого агента.")
+    with (d / "job.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f"{d.name}: ещё работает.") from None
+        if resume and not (d / ".state/meta.json").is_file():
+            raise ValueError("Сохранённого контекста нет. Запустите агента под новым именем.")
+        (d / "stop").unlink(missing_ok=True)
+        job = dict(state=RUNNING, started=time.time(), title=" ".join(task.split())[:88])
+        write(d / "job.json", job)
+        fd = owner_fd(cmd == "start")
+        try:
+            py = (Path.home() / ".local/bin/freehand").resolve().with_name("python")
+            env = dict(
+                os.environ,
+                FREEHAND_SESSION=str(d),
+                FH_AGENT_CHILD="1",
+                FH_PARENT_CHAT=os.environ["FREEHAND_SESSION"],
+            )
+            child = [
+                str(py),
+                str(Path(__file__).resolve()),
+                "_worker",
+                str(fd),
+                str(int(resume)),
+                effort or "",
+            ]
+            # Never put tasks on the worker command line. In particular FH Menu's
+            # process scanner must not mistake a task mentioning web for a server.
+            with (
+                (d / "runner.log").open("ab") as log,
+                (d / "request.txt").open("w+", encoding="utf-8") as inp,
+            ):
+                inp.write(task)
+                inp.seek(0)
+                subprocess.Popen(
+                    child,
+                    env=env,
+                    stdin=inp,
+                    stdout=log,
+                    stderr=log,
+                    pass_fds=(lock.fileno(),) + ((fd,) if fd >= 0 else ()),
+                    start_new_session=True,
+                )
+        except OSError as exc:
+            write(d / "job.json", {**job, "state": "error", "reply": str(exc)})
+            raise
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+
+def watch(agent, d, fd, journal):
+    poll = select.poll()
+    if fd >= 0:
+        poll.register(fd, select.POLLIN)
+    while True:
+        if poll.poll(300) or (d / "stop").exists() or not d.is_dir():
+            agent.cancel()
+            return
+        # A browser Stop while the parent is doing other work ends background jobs too.
+        if journal:
+            for line in journal:
+                if '"kind": "interrupt"' in line and json.loads(line).get("kind") == "interrupt":
+                    agent.cancel()
+                    return
+
+
+def activity(agent, d):
+    # Only public event descriptions and selected request fields. Never persist
+    # request bodies, raw commands, response streams or reasoning in the panel.
+    live = {"step": "Подготовка", "events": []}
+
+    def step(label):
+        live["step"] = label
+        live["events"] = (live["events"] + [label])[-10:]
+        try:
+            write(d / "activity.json", live)
+        except OSError:
+            pass
+
+    def observe(kind, data):
+        if kind == "tool_start":
+            args = data.get("args") or {}
+            step(str(args.get("description") or "Выполняет команду")[:240])
+        elif kind == "retry":
+            step("Повтор запроса")
+        elif kind == "tool_end":
+            step("Команда завершена")
+        elif kind == "compaction_start":
+            step("Сокращает контекст")
+
+    send = agent.sending
+
+    def sending(body, *args, **kw):
+        effort = (
+            (body.get("reasoning") or {}).get("effort")
+            if isinstance(body.get("reasoning"), dict)
+            else None
+        )
+        out = body.get("output_config")
+        live.update(
+            model=body.get("model"),
+            effort=effort
+            or body.get("reasoning_effort")
+            or (out.get("effort") if isinstance(out, dict) else None)
+            or body.get("effort"),
+        )
+        step(f"Запрос к модели · {agent.meta.get('turn', 0)}")
+        return send(body, *args, **kw)
+
+    agent.sending = sending
+    agent.observer = observe
+    step("Подготовка")
+
+
+def worker(d, fd, resume, effort):
+    # The uv installation supplies this interpreter and Freehand's own runtime.
+    # A non-top-level root avoids changing either CLI or browser session selection.
+    from freehand import hooks, session
+    from freehand.runtime.agent import Agent, Cancelled
+
+    parent = Path(os.environ["FH_PARENT_CHAT"])
+    local = (
+        parent
+        if parent.parent.name == "sessions" and parent.parent.parent == Path(os.environ["FREEHAND_HOME"])
+        else Path(os.environ["FREEHAND_HOME"]) / "fh-session-settings" / parent.name
+    )
+    cfg = read((d if resume else local) / "config.json")
+    cwd = Path(cfg["workdir"])
+    os.chdir(cwd)
+    if not resume:
+        cfg.pop("reasoning_summary", None)
+        cfg["progress_updates"] = False
+        if cfg.get("max_turns") is None:
+            cfg.pop("max_turns", None)
+        if effort:
+            if effort not in session.model_efforts(cfg):
+                raise ValueError(f"{cfg['model']}: режим {effort} не поддерживается.")
+            cfg["reasoning_effort"] = effort
+        (d / "prompt.md").write_bytes(session.PROMPT.read_bytes())
+        write(d / "config.json", cfg)
+    problem = session.credentials_problem(cfg)
+    if problem:
+        return "error", problem
+    task = sys.stdin.read()
+    if not resume:
+        task = session.context_block(cwd, project=bool(cfg.get("project_instructions"))) + task
+    agent = Agent(d)
+    agent.log_to_stderr = False
+    agent.start()
+    activity(agent, d)
+    hooks.attach(agent, d, cwd)
+    path = parent / "log/journal.jsonl"
+    journal = path.open("r", encoding="utf-8", errors="replace") if path.is_file() else None
+    if journal:
+        journal.seek(0, 2)
+    threading.Thread(target=watch, args=(agent, d, fd, journal), daemon=True).start()
+    try:
+        state, answer = agent.submit(task, clear_cancel=False)
+        return ("done" if state in ("replied", "done") else state), answer
+    except Cancelled:
+        return "stopped", "Остановлен."
+
+
+def run_worker():
+    d = Path(os.environ["FREEHAND_SESSION"])
+    if os.getenv("FH_AGENT_CHILD") != "1" or d.parent.name != "agents":
+        return 2
+    job = read(d / "job.json")
+    try:
+        state, reply = worker(d, int(sys.argv[2]), sys.argv[3] == "1", sys.argv[4])
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        state, reply = "error", f"{type(exc).__name__}: {exc}"
+    if d.is_dir():
+        write(d / "job.json", {**job, "state": state, "reply": reply, "ended": time.time()})
+    return int(state != "done")
+
+
+def show(d, job, answer=False):
+    meta = d / ".state/meta.json"
+    try:
+        info = read(meta) if meta.is_file() else {}
+    except (ValueError, OSError):
+        info = {}
+    elapsed = max(0, int(job.get("ended", time.time()) - job["started"]))
+    meter = f"{info.get('input_tokens', 0)} in / {info.get('output_tokens', 0)} out" if info else ""
+    print(f"{d.name} [{job['state']}] {elapsed}s {meter} — {job['title']}", flush=True)
+    if answer and job.get("reply"):
+        print(job["reply"], flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Помощники текущего чата Freehand. Задача «-» читается из stdin."
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for key, desc in [
+        ("run", "запустить и дождаться ответа"),
+        ("start", "запустить параллельно"),
+        ("ask", "продолжить диалог с агентом"),
+    ]:
+        p = sub.add_parser(key, help=desc)
+        p.add_argument("name")
+        p.add_argument("task")
+        if key != "ask":
+            p.add_argument("--effort", help="режим рассуждения, по умолчанию как в чате")
+    sub.add_parser("list", aliases=["status"], help="состояние и расход токенов в этом чате")
+    p = sub.add_parser("wait", help="дождаться и показать ответы (без имён — все)")
+    p.add_argument("names", nargs="*")
+    p.add_argument("--timeout", type=int, help="секунд ожидания, не останавливает задачу")
+    sub.add_parser("result", help="показать последний ответ").add_argument("names", nargs="+")
+    p = sub.add_parser("stop", help="остановить по имени или --all")
+    p.add_argument("names", nargs="*")
+    p.add_argument("--all", action="store_true")
+    args = ap.parse_args()
+    root = scope()
+    if args.cmd in ("run", "start", "ask"):
+        d = directory(root, args.name)
+        launch(
+            d,
+            args.cmd,
+            sys.stdin.read() if args.task == "-" else args.task,
+            getattr(args, "effort", None),
+        )
+        if args.cmd == "start":
+            show(d, status(d))
+            return 0
+        dirs = [d]
+    else:
+        if args.cmd == "stop" and not (args.names or args.all):
+            ap.error("stop NAME или stop --all")
+        names = getattr(args, "names", None) or sorted(p.parent.name for p in root.glob("*/job.json"))
+        dirs = [directory(root, name) for name in dict.fromkeys(names)]
+    if not dirs:
+        print("В этом чате ещё нет агентов.")
+        return 0
+    if args.cmd == "stop":
+        for d in dirs:
+            if status(d)["state"] == RUNNING:
+                (d / "stop").touch()
+    timeout = 5 if args.cmd == "stop" else getattr(args, "timeout", None)
+    end = time.monotonic() + timeout if timeout is not None else float("inf")
+    listing = args.cmd in ("list", "status")
+    code = 0
+    while dirs:
+        for d in dirs[:]:
+            j = status(d)
+            if (
+                j["state"] == RUNNING
+                and args.cmd not in ("list", "status", "result")
+                and time.monotonic() < end
+            ):
+                continue
+            show(d, j, answer=not listing and args.cmd != "stop")
+            if not listing and (j["state"] == RUNNING or (args.cmd != "stop" and j["state"] != "done")):
+                code = 1
+            dirs.remove(d)
+        if dirs:
+            time.sleep(0.2)
+    return code
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        sys.exit(run_worker() if sys.argv[1:2] == ["_worker"] else main())
+    except (OSError, ValueError, KeyError) as error:
+        sys.exit(f"fh-agent: {error}")
+    except KeyboardInterrupt:
+        sys.exit(130)
