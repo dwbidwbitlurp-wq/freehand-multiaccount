@@ -1,12 +1,15 @@
-# Freehand Multi-Account Manager (Windows + WSL2)
+# Freehand Studio & FH Menu · Windows + WSL2
 
 English | [Русский (README.ru.md)](README.ru.md)
 
-Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://github.com/microsoft/FreeHand) on Windows + WSL2 — with isolated browser profiles, dynamic slot scaling (10 slots by default, expandable to any number up to 500), non-blocking live **5-hour & weekly rate limits + reset countdowns**, and low RAM usage.
+Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT profiles from one window. Compare remaining quotas, open an available profile and continue a shared conversation. Delegate tasks to subagents and follow their progress in the chat panel.
 
 > **New installs share chat history across all FH Menu slots.** For separate histories use `-ChatMode Agents` or `-ChatMode Isolated`. [How it works](#shared-chats-and-subagents)
 
-## Features
+![Freehand Studio with synthetic example accounts](studio-example.png)
+
+<details>
+<summary>Features and profile isolation</summary>
 
 - **Separate account and browser settings per slot:**
   - Separate `FREEHAND_HOME` (`~/.freehand-1`, `~/.freehand-2`, …, `~/.freehand-N`, mode `0700`) with `auth.json` (`0600`).
@@ -38,6 +41,8 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
   3 закрыто    -   account3@example.com      Лимиты: не подкл. (L3)
 ```
 
+</details>
+
 ## Requirements
 
 - **Windows 10 / 11** with **WSL2** and a Linux distribution (e.g. Ubuntu: `wsl --install -d Ubuntu`).
@@ -63,13 +68,15 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
    # Specify WSL distro or browser explicitly:
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -WslDistro "Ubuntu-24.04" -BrowserExe "C:\Program Files\Google\Chrome\Application\chrome.exe"
    ```
-3. Launch the interactive manager via **`Win + R` → `fh-menu`** (or double-click `Freehand-Manager.cmd` in your `DataDir`).
+3. Press **Win + R → `fh-studio`** or open `Freehand-Studio.cmd` in the installation directory. Run `fh-menu` for the classic console.
 
 ## Freehand Studio and Quick Start
 
-Use **Win + R → `fh-studio`**, open `Freehand-Studio.cmd` in the installation directory, or enter `G` in `fh-menu`. Both surfaces use the same profile configuration. Studio provides search (Ctrl+F), filters, refresh (F5), slot controls and access to the original console. UI labels are Russian.
+Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
-![Freehand Studio with synthetic example accounts](studio-example.png)
+- **Double-click** a row to open a profile. Use **⋯** at the end of the row to link quotas or stop its server. **В фоне** means the window is closed but the server is running.
+- **Все профили ▾** filters the list. **+** opens an empty profile. Search by number or email with `Ctrl+F`, or refresh with `F5`.
+- **⚙ Настройки** contains launch modes, automatic refresh, profile count, batch actions and the terminal shortcut. Enter `G` in the console to open Studio.
 
 **Quick Start**, `Enter`, `N` and `fh-next` select the next signed-in, available profile with fresh data and **strictly more than 10%** in each available 5h and weekly window. Open or launching windows, errors, mismatched emails, stale and unknown limits are skipped. Wait for a running quota check or cancel the pending selection with Esc. Enter a slot number or double-click a row to choose manually.
 
