@@ -99,7 +99,15 @@ for line in sys.stdin:
         assert batch("--auto")[0]["limits"]["state"] == "ok"
         assert (h / "requests").read_text().splitlines() == ["0", "0"]
         row = json.loads(cache.read_bytes())
-        row["checked"] = time.time() - 60
+        # Simulate a slow slot: its successful response is only 53.2 seconds old
+        # at the next 60s tick. Do not skip the tick or misreport data freshness.
+        assert 0 < row['batch_started'] <= row['checked']
+        row['batch_started'] = time.time() - 60
+        row['checked'] = row['batch_started'] + 6.8
+        assert mod.auto_due(row, row['batch_started'] + 60)
+        assert not mod.auto_due(row, row['batch_started'] + 30)
+        assert not mod.auto_due(dict(row, state='throttled'), row['batch_started'] + 300)
+        assert not mod.auto_due(dict(row, state='error', failures=2), row['batch_started'] + 120)
         cache.write_text(json.dumps(row))
         assert batch("--auto")[0]["limits"]["state"] == "ok"
         assert batch()[0]["limits"]["state"] == "ok"
@@ -148,7 +156,42 @@ def test_transient():
     print("PASS: bounded retry, fallback, cross-account isolation and immediate stop on access errors")
 
 
+def test_duplicate_link():
+    # Local stand-in only: the test never starts a browser or a real account login.
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        tools = home / '.local/bin'
+        tools.mkdir(parents=True)
+        cli = tools / 'codex'
+        cli.write_text('#!/bin/sh\necho link >> "$HOME/actions"\ntouch "$CODEX_HOME/auth.json"\n')
+        cli.chmod(0o700)
+        slot = home / '.freehand-1'
+        slot.mkdir()
+
+        def link():
+            return subprocess.run(['sh', src / 'fh-slot', '1', 'limits'], env={'HOME': td, 'PATH': '/usr/bin:/bin'},
+                                  capture_output=True, timeout=5).returncode
+
+        with (slot / '.limits-link.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert link() == 75 and not (home / 'actions').exists()
+        assert link() == 0
+        assert link() == 73  # previously connected, no cached reading yet
+        cache = slot / 'limits-cache.json'
+        for state in ('ok', 'throttled', 'error', 'pending', 'denied', 'banned'):
+            cache.write_text(json.dumps({'state': state, 'checked': time.time()}))
+            assert link() == 73 and json.loads(cache.read_text())['state'] == state
+        assert (home / 'actions').read_text().splitlines() == ['link']
+        cache.write_text(json.dumps({'state': 'signed_out', 'checked': 1}))
+        assert link() == 73  # sign-out from before the current login
+        cache.write_text(json.dumps({'state': 'signed_out', 'checked': time.time()}))
+        assert link() == 0 and not cache.exists()
+        assert (home / 'actions').read_text().splitlines() == ['link', 'link']
+        print('PASS: already linked and concurrent link attempts preserve existing data')
+
+
 if __name__ == "__main__":
+    test_duplicate_link()
     test_states()
     test_transient()
     test_timing()
