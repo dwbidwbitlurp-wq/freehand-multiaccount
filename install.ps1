@@ -141,6 +141,12 @@ $ManagerDst = Join-Path $DataDir "freehand-manager.ps1"
 $ManagerContent = Get-Content $ManagerSrc -Raw -Encoding UTF8
 [System.IO.File]::WriteAllText($ManagerDst, $ManagerContent, (New-Object System.Text.UTF8Encoding($true)))
 
+# A separate, optional WPF surface over the same manager and config.
+$StudioDst = Join-Path $DataDir 'freehand-studio.ps1'
+$StudioText = Get-Content (Join-Path $RepoRoot 'windows\freehand-studio.ps1') -Raw -Encoding UTF8
+[IO.File]::WriteAllText($StudioDst, $StudioText, (New-Object System.Text.UTF8Encoding($true)))
+$StudioLauncher = "@echo off`r`nchcp 65001 >nul`r`nstart `"`" powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$StudioDst`" -ConfigPath `"$CfgPath`""
+
 $LauncherCmd = "@echo off`r`nchcp 65001 >nul`r`nmode con cols=125 lines=30 >nul 2>&1`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$ManagerDst`" -ConfigPath `"$CfgPath`" %*"
 Set-Content -Path (Join-Path $DataDir "Freehand-Manager.cmd") -Value $LauncherCmd -Encoding Ascii
 Write-Host "[3/5] Data & manager installed in: $DataDir (slots: $SlotCount)" -ForegroundColor Green
@@ -183,6 +189,8 @@ if (-not $WslHome -or -not $WslHome.StartsWith("/")) {
 $BinDir = Join-Path $env:USERPROFILE ".local\bin"
 New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
 
+[IO.File]::WriteAllText((Join-Path $DataDir 'Freehand-Studio.cmd'), $StudioLauncher + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText((Join-Path $BinDir 'fh-studio.cmd'), $StudioLauncher + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 Set-Content -Path (Join-Path $BinDir "fh-menu.cmd") -Value $LauncherCmd -Encoding Ascii
 Set-Content -Path (Join-Path $BinDir "fh-next.cmd") -Value "@echo off`r`nchcp 65001 >nul`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$ManagerDst`" -ConfigPath `"$CfgPath`" -Next %*" -Encoding Ascii
 Set-Content -Path (Join-Path $BinDir "fh-new.cmd") -Value "@echo off`r`nchcp 65001 >nul`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$ManagerDst`" -ConfigPath `"$CfgPath`" -NextEmpty %*" -Encoding Ascii
@@ -211,6 +219,7 @@ if (-not ($parts | Where-Object { $_.TrimEnd('\') -ieq $BinDir.TrimEnd('\') })) 
 
 Write-Host ""
 Write-Host "Installation complete!" -ForegroundColor Green
+Write-Host "  Open the graphical manager: fh-studio (or double-click $DataDir\Freehand-Studio.cmd)" -ForegroundColor White
 Write-Host "  Open interactive manager:  fh-menu   (or double-click $DataDir\Freehand-Manager.cmd)" -ForegroundColor White
 Write-Host "  Check all account status:  fh-status" -ForegroundColor White
 Write-Host "  Open any slot N (1..500):  fh-slot <N> web | limits | browser | cli" -ForegroundColor White

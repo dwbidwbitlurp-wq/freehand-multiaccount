@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def web(pending, common):
+    import transfer
     from agents_panel import agents
     from freehand import control, server
     from freehand.runtime.agent import SessionBusy
@@ -17,6 +18,18 @@ def web(pending, common):
     original = server.Handler.post
     send, work = control.Controller.send, control.Controller.work
     listed = server.Hub.listed_sessions
+    original_state = control.Controller.state
+
+    def state(c):
+        result = original_state(c)
+        if not result["busy"]:
+            try:
+                result["fh_action"] = transfer.action(c)
+            except (OSError, ValueError):
+                pass
+        return result
+
+    control.Controller.state = state
     original_row = server.Hub.row
 
     def row(hub, info):
@@ -33,6 +46,11 @@ def web(pending, common):
         return listed(hub)
 
     def post(handler, parts, data):
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "fh-recover":
+            try:
+                return transfer.handle(handler.hub.controller(parts[2]), data, guarded)
+            except (OSError, ValueError, control.ControlError, SessionBusy) as exc:
+                raise server.ApiError(409, str(exc)) from None
         if parts == ["api", "fh-agents"]:
             try:
                 return agents(
@@ -70,10 +88,14 @@ def web(pending, common):
                     raise server.ApiError(409, str(exc)) from None
         return original(handler, parts, data)
 
-    def guarded(self, *a, **kw):
-        if not shared(self.dir):
-            return send(self, *a, **kw)
+    def guarded(self, *a, _fh_expected=None, **kw):
         with self.lock:
+            if _fh_expected and self.busy:
+                raise ValueError(transfer.STALE)
+            if not shared(self.dir):
+                if _fh_expected:
+                    transfer.check(self, _fh_expected)
+                return send(self, *a, **kw)
             if self.busy:
                 return send(self, *a, **kw)
             try:
@@ -94,6 +116,8 @@ def web(pending, common):
                             "done": True,
                         }
                     )
+                if _fh_expected:
+                    transfer.check(self, _fh_expected)
                 result = send(self, *a, **kw)
             except BaseException:
                 self.agent._fh_lease = None
@@ -103,11 +127,14 @@ def web(pending, common):
 
     def protected(self, *a, **kw):
         lease = getattr(self.agent, "_fh_lease", None)
+        handoff = transfer.start(self) if lease else None
         try:
             return work(self, *a, **kw)
         finally:
             if lease:
                 with self.lock:
+                    if handoff:
+                        handoff.finish()
                     if self.agent._fh_lease is lease:
                         self.agent._fh_lease = None
                     lease.close()
@@ -155,6 +182,13 @@ def web(pending, common):
     app += "\n" + (ROOT / "panel.js").read_text().replace("FH_ACTIVE_SLOT", str(slot())).replace(
         "FH_CHAT_LABEL", "Общие" if common else "Личные"
     )
+    marker = '  send.setAttribute("aria-label", stop ? (stopping ? "Stopping…" : "Stop") : "Send");'
+    app = inject(app, marker, marker + "\n  fhDrawRecovery(send, typed);")
+    app += "\n" + (ROOT / "transfer.js").read_text()
+    app = inject(
+        app, "function show(ev) {", "function show(ev) {\n  if (!view.replaying) fhPulseEvent(ev);"
+    )
+    app += "\n" + (ROOT / "pulse.js").read_text()
     panels = inject(
         panels,
         '$("more").after(workspaceButton, panelToggle);',
@@ -184,7 +218,13 @@ def web(pending, common):
     for key, text in [("/app.js", app), ("/panels.js", panels)]:
         files[key] = (text.encode(), files[key][1])
     files["/panels.css"] = (
-        files["/panels.css"][0] + b"\n" + (ROOT / "panel.css").read_bytes(),
+        files["/panels.css"][0]
+        + b"\n"
+        + (ROOT / "panel.css").read_bytes()
+        + b"\n"
+        + (ROOT / "pulse.css").read_bytes()
+        + b"\n"
+        + (ROOT / "transfer.css").read_bytes(),
         files["/panels.css"][1],
     )
 

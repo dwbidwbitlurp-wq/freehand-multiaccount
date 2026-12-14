@@ -1,0 +1,5 @@
+#composer #fh-recover {display:inline-flex;flex:none;align-items:center;justify-content:center;min-height:34px;padding:7px 13px;border-radius:18px;background:var(--ink);color:var(--raised);font:550 12px/1.25 var(--sans);transition:opacity .16s ease}
+#composer #fh-recover:hover {opacity:.84}
+#composer #fh-recover:disabled {opacity:.55;cursor:wait}
+#composer #fh-recover[hidden],#composer #send[hidden]{display:none!important}
+@media(max-width:620px){#composer #fh-recover{white-space:normal;max-width:118px;padding:6px 9px;font-size:11px}}

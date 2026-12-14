@@ -7,7 +7,8 @@
     [switch]$BrowserOnly,
     [switch]$ListOnly,
     [switch]$Fresh,
-    [switch]$NoAutoRefresh
+    [switch]$NoAutoRefresh,
+    [switch]$LibraryOnly
 )
 
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -343,6 +344,39 @@ function Update-ServerStartup {
 function Test-SlotAvailable {
     param($Item)
     return ($Item.WindowState -eq 'closed' -or ($Item.WindowState -eq 'unknown' -and -not $Item.Running))
+}
+
+function Get-NextReadySlot {
+    param($Slots, [int]$After = 0)
+
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+    # Sort numerically, putting the wrapped part of the cycle last.
+    $ordered = $Slots | Sort-Object { [int]$_.Slot -le $After }, { [int]$_.Slot }
+    foreach ($s in $ordered) {
+        if (-not $s.SignedIn -or -not (Test-SlotAvailable $s)) { continue }
+        $lim = $s.Limits
+        if ($lim.state -ne 'ok' -or $lim.stale -or -not $lim.checked) { continue }
+        $email = ([string]$s.Email).Trim()
+        $other = ([string]$lim.codex_email).Trim()
+        if ($email -and $other -and $email -ne $other) { continue }
+
+        try {
+            $age = $now - [double]$lim.checked
+            if (-not ($age -ge 0 -and $age -lt 120)) { continue }
+            $ready = $false
+            foreach ($w in $lim.windows) {
+                if ($w.minutes -notin 300, 10080) { continue }
+                $remaining = [double]$w.remaining_percent
+                $ready = $remaining -gt 10 -and $remaining -le 100
+                if (-not $ready) { break }
+            }
+            if ($ready) { return $s }
+        } catch {
+            # Malformed timestamps or percentages cannot confirm a quota.
+            continue
+        }
+    }
+    return $null
 }
 
 function Get-SlotsState {
@@ -749,18 +783,18 @@ function Write-SlotLine {
 }
 
 
+if ($LibraryOnly) { return }
+
 $initialMode = if ($BrowserOnly) { "browser" } else { [string]$script:Cfg.default_mode }
 
+$noReadyNote = 'Нет свободного аккаунта со свежими лимитами >10%. R — обновить, номер — вручную.'
 if ($Next) {
-    $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-    $candidate = $slots | Where-Object { $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
-    if (-not $candidate) {
-        $candidate = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
-    }
+    $slots = Get-SlotsState -Count $script:SlotCount -ForceFresh
+    $candidate = Get-NextReadySlot -Slots $slots -After 0
     if ($candidate) {
         Write-Host (Open-Slot -Slot $candidate.Slot -Mode $initialMode -AlreadyRunning:([bool]$candidate.Running) -SignedIn:([bool]$candidate.SignedIn)) -ForegroundColor Green
     } else {
-        Write-Host "Все $($script:SlotCount) слотов уже заняты или запущены. Увеличьте число слотов в пульте (+ или S N)." -ForegroundColor Yellow
+        Write-Host 'Нет свободного аккаунта с подтверждённым остатком >10% во всех доступных окнах 5ч/нед.' -ForegroundColor Yellow
     }
     exit 0
 }
@@ -810,6 +844,8 @@ if ($ListOnly) {
 }
 
 $mode = $initialMode
+$lastReady = 0
+$pendingNext = $false
 $script:AutoLimits = -not $NoAutoRefresh
 $script:NextLimitsAt = [datetime]::UtcNow.AddSeconds(60)
 $script:LimitsOutput = $null
@@ -926,11 +962,11 @@ function Render-FullScreen {
         }
     }
     Write-SafeLine ('-' * $maxW) $maxW DarkGray
-    Write-SafeLine " [1..$script:SlotCount] Открыть     [N/Enter] Следующий    [E] Пустой    [A] Все" $maxW White
+    Write-SafeLine " [1..$script:SlotCount] Открыть     [N/Enter] Следующий >10%  [E] Пустой    [A] Все" $maxW White
     Write-SafeLine ' [R] Лимиты сейчас   [T] Авто вкл/выкл      [L3] Подключить лимиты №3' $maxW Cyan
     Write-SafeLine ' [M] Режим           [+5] Добавить слоты    [S 25] Всего слотов' $maxW
     Write-SafeLine ' [← →] Страницы      [X3] Стоп №3           [X] Стоп всех серверов' $maxW
-    Write-SafeLine ' [Esc] Стереть       [Q] Выход из меню без остановки серверов' $maxW
+    Write-SafeLine ' [G] Studio          [Esc] Стереть          [Q] Выход без остановки серверов' $maxW
     Write-SafeLine '' $maxW
     Write-SafeLine ' ФОН — окно закрыто, сервер работает.   ~ кэш    ! смена тарифа' $maxW DarkGray
     Render-NoteLine $Note $maxW
@@ -1022,6 +1058,13 @@ try {
                     $lastSpinTick = $nowUtc
                 }
 
+                # Defer one request until the worker result has been applied.
+                if ($pendingNext -and -not $stillRefreshing -and -not [Console]::KeyAvailable) {
+                    $pendingNext = $false
+                    $choice = 'N'
+                    break
+                }
+
                 # Window checks are native to Windows. Only recheck the WSL cache while
                 # waiting for a newly launched server (bounded to 15 seconds).
                 if (($nowUtc - $lastWindowCheck).TotalMilliseconds -ge 900) {
@@ -1039,6 +1082,12 @@ try {
                 }
                 if ([Console]::KeyAvailable) {
                     $k = [Console]::ReadKey($true)
+                    if ($pendingNext) {
+                        $pendingNext = $false
+                        $statusNote = 'Автоматический выбор отменён.'
+                        Update-InPlace -AllSlots $slots -IsRefreshing:$stillRefreshing -Spinner $spinnerFrames[$spinIdx] -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
+                        if ($k.Key -eq [ConsoleKey]::Enter) { continue }
+                    }
                     if ($k.Key -eq [ConsoleKey]::Enter) {
                         $choice = $inputBuf.Trim()
                         $inputBuf = ""
@@ -1142,17 +1191,20 @@ try {
                 }
             }
             '^N$' {
-                $nextSlot = $slots | Where-Object { $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
-                if ($nextSlot) {
-                    $statusNote = Open-Slot -Slot $nextSlot.Slot -Mode $mode -AlreadyRunning:([bool]$nextSlot.Running) -SignedIn:([bool]$nextSlot.SignedIn)
-                    $pageIdx = [int][Math]::Floor(($nextSlot.Slot - 1) / $pageSize)
-                    $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
+                if ($null -ne $refreshProc -and $interactiveTty) {
+                    $pendingNext = $true
+                    $statusNote = 'Проверяю лимиты, затем открою следующий аккаунт. Любая клавиша — отмена.'
+                } elseif ($null -ne $refreshProc -or $script:LimitsWarning -or ($interactiveTty -and $script:InitialCache)) {
+                    $statusNote = 'Лимиты не подтверждены. R — проверить, номер — открыть вручную.'
                 } else {
-                    $emptySlot = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
-                    if ($emptySlot) {
-                        $statusNote = "Все настроенные уже открыты. Нажмите E, чтобы открыть пустой слот #$($emptySlot.Slot)."
+                    $nextSlot = Get-NextReadySlot -Slots $slots -After $lastReady
+                    if ($nextSlot) {
+                        $statusNote = Open-Slot -Slot $nextSlot.Slot -Mode $mode -AlreadyRunning:([bool]$nextSlot.Running) -SignedIn:([bool]$nextSlot.SignedIn)
+                        $lastReady = $nextSlot.Slot
+                        $pageIdx = [int][Math]::Floor(($nextSlot.Slot - 1) / $pageSize)
+                        $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
                     } else {
-                        $statusNote = "Все $($script:SlotCount) слотов уже открыты. Нажмите +, чтобы добавить новые слоты."
+                        $statusNote = $noReadyNote
                     }
                 }
             }
@@ -1211,6 +1263,16 @@ try {
                     $statusNote = "Лимиты слота #$n подключены, идёт обновление..."
                     $needFullRedraw = $true
                 }
+            }
+            '^G$' {
+                $studio = Join-Path $PSScriptRoot 'freehand-studio.ps1'
+                if (Test-Path -LiteralPath $studio) {
+                    try {
+                        $studioArgs = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$studio`" -ConfigPath `"$script:CfgFile`""
+                        Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $studioArgs -ErrorAction Stop
+                        $statusNote = 'Открываю Freehand Studio…'
+                    } catch { $statusNote = 'Не удалось открыть Studio. Проверьте установку.' }
+                } else { $statusNote = 'Скрипт Studio не найден. Обновите FH Menu.' }
             }
             '^M$' {
                 $mode = switch ($mode) {

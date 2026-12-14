@@ -65,6 +65,21 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
    ```
 3. Launch the interactive manager via **`Win + R` → `fh-menu`** (or double-click `Freehand-Manager.cmd` in your `DataDir`).
 
+## Freehand Studio and Quick Start
+
+Use **Win + R → `fh-studio`**, open `Freehand-Studio.cmd` in the installation directory, or enter `G` in `fh-menu`. Both surfaces use the same profile configuration. Studio provides search (Ctrl+F), filters, refresh (F5), slot controls and access to the original console. UI labels are Russian.
+
+![Freehand Studio with synthetic example accounts](studio-example.png)
+
+**Quick Start**, `Enter`, `N` and `fh-next` select the next signed-in, available profile with fresh data and **strictly more than 10%** in each available 5h and weekly window. Open or launching windows, errors, mismatched emails, stale and unknown limits are skipped. Wait for a running quota check or cancel the pending selection with Esc. Enter a slot number or double-click a row to choose manually.
+
+### Sound, context and recovery
+
+- The top-right ring shows the **last request** relative to the model's context window. It is not a history-integrity indicator. Unknown usage displays a dash. Usage can decrease after context reduction.
+- Click or press a key in the page to allow browser audio. The speaker toggles sounds. Click the ring or arrow to preview the three signals, adjust volume or mute helper sounds separately. Signals are for the currently open chat. Manual stops are silent.
+- With an empty composer, **Продолжить безопасно** appears after a failed or usage-limited turn. It sends a new message asking the model to verify work before continuing, not an automatic replay of the prior command. It cannot roll back side effects; verify important actions yourself.
+- In Shared mode, **Продолжить здесь** asks for confirmation to interrupt an active turn in another updated web slot. It waits for a matching release, the writer lock and the source helpers before submitting a new turn. Unavailable peers, queued messages and unconfirmed stops prevent takeover. Independent background programs and completed operations are not rolled back. Start typing to restore the normal send control.
+
 ## Shared chats and subagents
 
 **Fresh installations enable Shared mode automatically.** Open `fh-menu` and choose a slot as usual. In the Freehand UI, look for the **Общие · #N** badge. Start a chat in one slot and open the same chat in another. No export button, additional service or separate extension setup is required. Only one slot can write to a conversation at a time. This does not switch accounts automatically or transfer an in-flight response.
@@ -108,7 +123,8 @@ If the server started before the update, you may need to restart it once. Wait f
 | Key | Action |
 |---|---|
 | `1`..`N` | Open a specific slot by number |
-| `N` or `Enter` | Load the next configured slot in order (`1 → 2 → 3…`) |
+| `N` or `Enter` | Open the next available slot with >10% remaining |
+| `G` | Open the Studio window |
 | `E` | Open the next **empty** slot to sign in / register a new account |
 | `A` | Load all configured slots sequentially (with a 3s pause between windows) |
 | `L` / `L1`..`LN` | Link 5h/weekly rate limits for the next signed-in slot or slot `N` (one-time 1-click OAuth in that slot's browser profile) |

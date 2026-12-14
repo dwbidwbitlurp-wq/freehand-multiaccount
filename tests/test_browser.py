@@ -119,7 +119,18 @@ window.addEventListener('load',async()=>{
   const mini=q('#fh-peek'), row=q('.fh-mini-row'), pinned=q('#pinned-list .row');
   if(step===0 && pinned && document.querySelectorAll('#sessions .fh-name-tag').length===2 &&
       document.querySelectorAll('#sessions [data-menu^="session:"]').length===2){pinned.click();step++;}
-  else if(step===1 && view.session && btn && !btn.hidden){pointer(btn,'pointerover');step++;}
+  else if(step===1 && view.session && btn && !btn.hidden && q('.fh-context') && view.state?.id===view.session){
+    const old=view.state;
+    setState({...old,context_tokens:121000,context_window:200000,fh_action:{kind:'resume',revision:'synthetic'}});
+    if(!q('#send').hidden||q('#fh-recover').hidden||!q('#fh-recover').textContent.includes('безопасно'))return;
+    q('#input').value='KEEP_DRAFT'; drawSendButton();
+    if(q('#send').hidden||!q('#fh-recover').hidden)return;
+    q('#input').value=''; setState({...old,elsewhere:true,fh_action:{kind:'transfer',source:2,revision:'synthetic'}});
+    if(q('#fh-recover').hidden||!q('#fh-recover').textContent.includes('здесь'))return;
+    setState(old);if(!q('#fh-recover').hidden||q('#send').hidden)return;
+    if(q('.fh-sound')?.getAttribute('aria-pressed')!=='true')return;
+    pointer(btn,'pointerover');step++;
+  }
   else if(step===2 && mini && row && mini.textContent.includes('demo')){
     const r=mini.getBoundingClientRect();if(r.left<0||r.right>innerWidth||r.bottom>innerHeight)return;
     pointer(btn,'pointerout',mini);pointer(mini,'pointerenter',btn);step++;
@@ -191,7 +202,7 @@ window.addEventListener('load',async()=>{
             print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
             raise AssertionError("Chrome interaction failed")
         print(
-            "PASS: Chrome: no duplicate pins, title labels, hover on both triggers, pointer bridge, Esc, agent cards and report."
+            "PASS: Chrome: sound/restore controls, draft preserved, no duplicate pins, title labels, hover on both triggers, pointer bridge, Esc, agent cards and report."
         )
     finally:
         httpd.shutdown()
