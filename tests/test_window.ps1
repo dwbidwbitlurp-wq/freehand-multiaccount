@@ -28,11 +28,12 @@ $slots = @(foreach ($i in 1..101) {
 foreach ($script:w in 79..124) {
     Render-FullScreen $slots smart $false '|' "Готово`nOK" 'S 101' -1
     $lines = $screen.Split("`n")
-    Check ($lines.Count -eq 23 -and $RowPrompt -eq 22) 'Высота'
+    Check ($lines.Count -eq 24 -and $RowPrompt -eq 23) 'Высота'
     foreach ($line in $lines) { Check ($line.Length -eq $w) "Ширина: $line" }
     Check ($lines[$RowMeta] -match 'Стр. 1/11.*12:34:56') 'Метаданные'
+    Check ($lines[$RowNote - 3].Contains('[Q]') -and !$lines[$RowNote - 2].Trim() -and $lines[$RowNote - 1].Contains('ФОН')) 'Пустая строка после команд'
     Check ($lines[$RowNote].Trim() -eq '> Готово OK') 'Сообщение'
-    Check ($lines[$RowPrompt].Trim() -eq 'Команда > S 101' -and $cursor[0] -eq 16 -and $cursor[1] -eq 22) 'Ввод'
+    Check ($lines[$RowPrompt].Trim() -eq 'Команда > S 101' -and $cursor[0] -eq 16 -and $cursor[1] -eq 23) 'Ввод'
     $states = 'открыто +ВКЛ','закрыто +-','закрыто +ФОН','запуск +-','неизвестно +ВКЛ'
     for ($i=0;$i -lt 5;$i++) { Check ($lines[$RowSlotsStart+$i] -match $states[$i]) $states[$i] }
     $summary = Format-LimitsSummary $slots[0]

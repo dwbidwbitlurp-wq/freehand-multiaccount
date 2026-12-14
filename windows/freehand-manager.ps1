@@ -912,7 +912,7 @@ function Render-FullScreen {
     # Координаты после очистки; ввод без перевода строки.
     $script:RowMeta = 1
     $script:RowSlotsStart = 4
-    $script:RowNote = $script:RowSlotsStart + $pageSize + 7
+    $script:RowNote = $script:RowSlotsStart + $pageSize + 8
     $script:RowPrompt = $script:RowNote + 1
     Write-SafeLine " Freehand   /   $label   ·   Лимиты: остаток % и сброс" $maxW White
     Render-MetaLine $IsRefreshing $Spinner $maxW $Page $totalPages
@@ -931,6 +931,7 @@ function Render-FullScreen {
     Write-SafeLine ' [M] Режим           [+5] Добавить слоты    [S 25] Всего слотов' $maxW
     Write-SafeLine ' [← →] Страницы      [X3] Стоп №3           [X] Стоп всех серверов' $maxW
     Write-SafeLine ' [Esc] Стереть       [Q] Выход из меню без остановки серверов' $maxW
+    Write-SafeLine '' $maxW
     Write-SafeLine ' ФОН — окно закрыто, сервер работает.   ~ кэш    ! смена тарифа' $maxW DarkGray
     Render-NoteLine $Note $maxW
     Render-PromptLine $InputBuf $maxW
