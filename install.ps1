@@ -109,9 +109,11 @@ New-Item -ItemType Directory -Path $DataDir, $ChromeDataDir -Force | Out-Null
 
 $CfgPath = Join-Path $DataDir "config.json"
 $existingMode = "smart"
+$studioTheme = "dark"
 if (Test-Path $CfgPath) {
     try {
         $old = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($old.studio_theme -eq "light") { $studioTheme = "light" }
         if ($old.default_mode -in @("smart", "both", "browser")) { $existingMode = [string]$old.default_mode }
         if ($old.slot_count -and -not $PSBoundParameters.ContainsKey("SlotCount")) {
             $n = [int]$old.slot_count
@@ -127,6 +129,7 @@ $cfgObj = [ordered]@{
     chrome_user_data_dir = $ChromeDataDir
     slot_count           = $SlotCount
     default_mode         = $existingMode
+    studio_theme         = $studioTheme
 }
 [System.IO.File]::WriteAllText($CfgPath, ($cfgObj | ConvertTo-Json -Depth 4) + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 

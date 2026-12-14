@@ -6,7 +6,7 @@ Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT p
 
 > **New installs share chat history across all FH Menu slots.** For separate histories use `-ChatMode Agents` or `-ChatMode Isolated`. [How it works](#shared-chats-and-subagents)
 
-![Freehand Studio with synthetic example accounts](studio-example.png)
+![Freehand Studio in dark mode with synthetic profiles](studio-example.png)
 
 <details>
 <summary>Features and profile isolation</summary>
@@ -74,11 +74,16 @@ Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT p
 
 Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
-- **Double-click** a row to open a profile. Use **⋯** at the end of the row to link quotas or stop its server. **В фоне** means the window is closed but the server is running.
-- **Все профили ▾** filters the list. **+** opens an empty profile. Search by number or email with `Ctrl+F`, or refresh with `F5`.
+- Studio starts in **dark mode**. Select **⚙ → Тема** to switch to light mode. Your choice is saved.
+- **Double-click** a row to open a profile. Use **⋯** to stop its server or connect quotas after signing in to Freehand. **В фоне** means the window is closed but the server is running.
+- **Все профили ▾** filters the list. Search by number or email with `Ctrl+F`. **+** opens the first empty profile. If none are free, Studio asks before adding one (up to 500).
+- **↻** or `F5` refreshes quotas. While the icon spins, repeated presses do not start another check. Connected profiles hide the link action; a separate sign-in action is available only after an explicit sign-out.
+- Account notices replace the meters. A ban or expired subscription requires an explicit service response. After temporary failures, hover over the gray meters marked **Сбой** for the reason and age of the last successful reading.
 - **⚙ Настройки** contains launch modes, automatic refresh, profile count, batch actions and the terminal shortcut. Enter `G` in the console to open Studio.
 
 **Quick Start**, `Enter`, `N` and `fh-next` select the next signed-in, available profile with fresh data and **strictly more than 10%** in each available 5h and weekly window. Open or launching windows, errors, mismatched emails, stale and unknown limits are skipped. Wait for a running quota check or cancel the pending selection with Esc. Enter a slot number or double-click a row to choose manually.
+
+![Studio warnings for connection errors, access denial, account bans and expired subscriptions (synthetic data)](studio-status.png)
 
 ### Sound, context and recovery
 

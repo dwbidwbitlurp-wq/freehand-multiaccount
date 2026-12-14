@@ -255,7 +255,14 @@ def auto_due(row: dict, now: float) -> bool:
         delay = 300
     elif state == 'error' and isinstance(row.get('failures'), int) and row['failures'] >= 2:
         delay = 120
-    return now - float(row.get('checked') or 0) >= delay
+    checked = float(row.get('checked') or 0)
+    # The UI schedules from the start of a batch. Profiles waiting for a worker
+    # or a slow response must not miss the next minute. Backoff still uses the
+    # actual response time, as does the freshness indicator in both clients.
+    started = row.get('batch_started')
+    if state == 'ok' and isinstance(started, (int, float)) and 0 <= checked - started < CACHE_TTL_S:
+        return now - started >= delay
+    return now - checked >= delay
 
 
 def menu_refresh(count: int, automatic: bool, opening: bool = False) -> int:
@@ -295,7 +302,8 @@ def menu_refresh(count: int, automatic: bool, opening: bool = False) -> int:
         def refresh(n):
             if time.monotonic() >= cutoff:
                 return rows[n]
-            return fetch_codex_limits(folders[n], fresh=True, automatic=automatic or opening, deadline=cutoff)
+            return fetch_codex_limits(folders[n], fresh=True, automatic=automatic or opening,
+                                      deadline=cutoff, batch_started=now)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
             futures = {pool.submit(refresh, n): n for n in selected}
@@ -308,7 +316,8 @@ def menu_refresh(count: int, automatic: bool, opening: bool = False) -> int:
     return 0
 
 
-def fetch_codex_limits(slot_dir: Path, fresh: bool, automatic: bool = False, deadline: float | None = None) -> dict[str, Any]:
+def fetch_codex_limits(slot_dir: Path, fresh: bool, automatic: bool = False, deadline: float | None = None,
+                       batch_started: float | None = None) -> dict[str, Any]:
     codex_dir = slot_dir / "codex"
     auth_file = codex_dir / "auth.json"
     cache_file = slot_dir / "limits-cache.json"
@@ -337,6 +346,8 @@ def fetch_codex_limits(slot_dir: Path, fresh: bool, automatic: bool = False, dea
     if not result.get('codex_email') and auth_file.stat().st_mtime > before.get('last_ok', before.get('checked', 0)):
         before = {}  # login may have changed since the previous result
     res = updated_cache(result, before, time.time())
+    if batch_started is not None and res['state'] == 'ok':
+        res['batch_started'] = batch_started
     write_private_json(cache_file, res)
     return res
 

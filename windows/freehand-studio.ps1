@@ -11,10 +11,10 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
 [xml]$layout = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="Freehand Studio" Width="992" Height="696" MinWidth="780" MinHeight="524" WindowStartupLocation="CenterScreen"
- Background="#F7F8FA" Foreground="#202633" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ Background="{DynamicResource Page}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
   <Style TargetType="Button">
-   <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#354154"/>
+   <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource ControlText}"/>
    <Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Padding" Value="12,7"/>
    <Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="SemiBold"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
@@ -24,9 +24,9 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
      <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
     </Grid>
     <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hover" Property="Background" Value="#10545495"/></Trigger>
-     <Trigger Property="IsPressed" Value="True"><Setter TargetName="hover" Property="Background" Value="#24545495"/></Trigger>
-     <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="#786FE9"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hover" Property="Background" Value="{DynamicResource Over}"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="hover" Property="Background" Value="{DynamicResource Down}"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Focus}"/></Trigger>
      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
@@ -34,7 +34,7 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
   <Style x:Key="icon" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/><Setter Property="Padding" Value="0"/>
    <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="16"/>
-   <Setter Property="FontWeight" Value="Normal"/><Setter Property="Foreground" Value="#576477"/>
+   <Setter Property="FontWeight" Value="Normal"/><Setter Property="Foreground" Value="{DynamicResource IconText}"/>
   </Style>
   <Style x:Key="option" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="Height" Value="36"/>
@@ -42,31 +42,65 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
   </Style>
   <Style TargetType="TextBox">
    <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
-   <Setter Property="Foreground" Value="#202633"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CaretBrush" Value="{DynamicResource Text}"/>
   </Style>
   <Style x:Key="muted" TargetType="TextBlock">
-   <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="#68758A"/>
+   <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Muted}"/>
    <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
   </Style>
-  <Style TargetType="ContextMenu"><Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="4"/></Style>
-  <Style TargetType="MenuItem"><Setter Property="Padding" Value="8,6"/></Style>
+  <Style TargetType="ContextMenu">
+   <Setter Property="FontSize" Value="14"/><Setter Property="HasDropShadow" Value="False"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
+    <Border CornerRadius="10" Padding="5" Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Outline}" BorderThickness="1">
+     <ItemsPresenter/>
+    </Border>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="MenuItem">
+   <Setter Property="Foreground" Value="{DynamicResource ControlText}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+    <Border x:Name="cell" Background="Transparent" CornerRadius="6" Padding="8,7,16,7">
+     <DockPanel><TextBlock Width="22" x:Name="mark" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Visibility="Hidden"/>
+      <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+     </DockPanel>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="mark" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="cell" Property="Background" Value="{DynamicResource Selected}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="Opacity" Value="0.75"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Grid Background="Transparent" Margin="3,2">
+     <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+      <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+      <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+       <Border Background="{DynamicResource Thumb}" CornerRadius="5" Margin="1,0"/>
+      </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+     </Track>
+    </Grid>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style TargetType="ListBoxItem">
    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-    <Border x:Name="row" BorderThickness="0,1,0,0" BorderBrush="#EFF1F5" Background="White" Padding="14,0,8,0" Height="54">
+    <Border x:Name="row" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Line}" Background="{DynamicResource Panel}" Padding="14,0,8,0" Height="54">
      <ContentPresenter VerticalAlignment="Center"/>
     </Border>
     <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="#F6F7FC"/></Trigger>
-     <Trigger Property="IsSelected" Value="True"><Setter TargetName="row" Property="Background" Value="#F0F0FF"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+     <Trigger Property="IsSelected" Value="True"><Setter TargetName="row" Property="Background" Value="{DynamicResource Selected}"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
   <DataTemplate x:Key="meter">
    <Grid Margin="2,0,14,0" ToolTip="{Binding Tip}">
     <Grid.ColumnDefinitions><ColumnDefinition Width="43"/><ColumnDefinition/><ColumnDefinition Width="66"/></Grid.ColumnDefinitions>
-    <TextBlock Text="{Binding Percent}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-    <ProgressBar Grid.Column="1" Height="5" Minimum="0" Maximum="100" Value="{Binding Value, Mode=OneWay}" Foreground="{Binding Color}" Background="#E5E9F0">
+    <TextBlock Foreground="{DynamicResource Text}" Text="{Binding Percent}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    <ProgressBar Grid.Column="1" Height="5" Minimum="0" Maximum="100" Value="{Binding Value, Mode=OneWay}" Foreground="{Binding Color}" Background="{DynamicResource Track}">
      <ProgressBar.Template><ControlTemplate TargetType="ProgressBar">
       <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3">
        <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" CornerRadius="3" HorizontalAlignment="Left"/>
@@ -82,21 +116,21 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <DockPanel>
     <Button DockPanel.Dock="Right" Name="Settings" Style="{StaticResource icon}" Content="&#xE713;" Margin="10,0,0,0" ToolTip="Настройки и действия" AutomationProperties.Name="Настройки и действия"/>
-    <Button DockPanel.Dock="Right" Name="Quick" Height="40" Padding="17,0" Background="#5548DA" Foreground="White" ToolTip="Enter · следующий доступный профиль с остатком больше 10%">
+    <Button DockPanel.Dock="Right" Name="Quick" Height="40" Padding="17,0" Background="{DynamicResource Primary}" Foreground="White" ToolTip="Enter · следующий доступный профиль с остатком больше 10%">
      <StackPanel Orientation="Horizontal"><TextBlock Text="Быстрый запуск"/><TextBlock Text="&#x21B5;" FontFamily="Segoe UI Symbol" Margin="14,0,0,0" Foreground="#DDD8FF"/></StackPanel>
     </Button>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-     <Border CornerRadius="10" Background="#5548DA" Width="34" Height="34">
+     <Border CornerRadius="10" Background="{DynamicResource Primary}" Width="34" Height="34">
       <Path Data="M0,0 L18,0 15,4 0,4 Z M0,7 L13,7 10,11 0,11 Z M0,14 L8,14 5,18 0,18 Z" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
      </Border>
-     <TextBlock FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Margin="11,0,0,0">Freehand <Run Foreground="#697489" FontWeight="Normal">Studio</Run></TextBlock>
+     <TextBlock FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Margin="11,0,0,0">Freehand <Run Foreground="{DynamicResource Muted}" FontWeight="Normal">Studio</Run></TextBlock>
     </StackPanel>
    </DockPanel>
    <DockPanel Grid.Row="1" Margin="0,21,0,12">
-    <Border DockPanel.Dock="Right" Width="238" Background="White" BorderBrush="#DFE3EC" BorderThickness="1" CornerRadius="9" Height="36">
+    <Border DockPanel.Dock="Right" Width="238" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="9" Height="36">
      <Grid Margin="12,0,10,0">
-      <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="#6D7889" VerticalAlignment="Center"/>
-      <TextBlock Name="Hint" Text="Поиск по номеру или почте" Margin="25,0,0,0" Foreground="#758197" VerticalAlignment="Center" FontSize="13"/>
+      <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+      <TextBlock Name="Hint" Text="Поиск по номеру или почте" Margin="25,0,0,0" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FontSize="13"/>
       <TextBox Name="Search" ToolTip="Поиск · Ctrl+F" AutomationProperties.Name="Поиск по номеру или почте" Margin="22,0,0,0"/>
      </Grid>
     </Border>
@@ -106,13 +140,13 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
      </ContextMenu></Button.ContextMenu>
      <StackPanel Orientation="Horizontal">
       <TextBlock Name="Heading" FontSize="16" VerticalAlignment="Center"/>
-      <TextBlock Name="Found" FontWeight="Normal" FontSize="14" Foreground="#707C90" VerticalAlignment="Center" Margin="8,1,10,0"/>
-      <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="#616C81" VerticalAlignment="Center"/>
+      <TextBlock Name="Found" FontWeight="Normal" FontSize="14" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="8,1,10,0"/>
+      <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="{DynamicResource IconText}" VerticalAlignment="Center"/>
      </StackPanel>
     </Button>
-    <Button Name="NewSlot" Style="{StaticResource icon}" Content="&#xE710;" FontSize="14" HorizontalAlignment="Left" ToolTip="Открыть пустой профиль" AutomationProperties.Name="Открыть пустой профиль"/>
+    <Button Name="NewSlot" Style="{StaticResource icon}" Content="&#xE710;" FontSize="14" HorizontalAlignment="Left" ToolTip="Открыть новый пустой профиль" AutomationProperties.Name="Открыть новый пустой профиль"/>
    </DockPanel>
-   <Border Grid.Row="2" CornerRadius="13" Background="White" BorderThickness="1" BorderBrush="#E1E5ED" Padding="1,0,1,8">
+   <Border Grid.Row="2" CornerRadius="13" Background="{DynamicResource Panel}" BorderThickness="1" BorderBrush="{DynamicResource Outline}" Padding="1,0,1,8">
     <Grid><Grid.RowDefinitions><RowDefinition Height="41"/><RowDefinition/></Grid.RowDefinitions>
      <Grid Name="Columns" Margin="14,0,8,0">
       <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="111"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions>
@@ -123,13 +157,13 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
       <DockPanel Grid.Column="4" Margin="2,0,14,0"><TextBlock Text="Неделя" Style="{StaticResource muted}"/><TextBlock Text="Сброс" HorizontalAlignment="Right" Style="{StaticResource muted}"/></DockPanel>
      </Grid>
      <ListBox Grid.Row="1" Name="Profiles" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel">
-      <ListBox.ContextMenu><ContextMenu><MenuItem Tag="launch" Header="Открыть профиль"/><MenuItem Tag="link" Header="Подключить лимиты"/><Separator/><MenuItem Tag="stop" Header="Остановить сервер" Foreground="#B42343"/></ContextMenu></ListBox.ContextMenu>
+      <ListBox.ContextMenu><ContextMenu><MenuItem Tag="launch" Header="Открыть профиль"/><MenuItem Tag="link" Header="Подключить лимиты"/><Separator Margin="6,4"><Separator.Template><ControlTemplate TargetType="Separator"><Border Height="1" Background="{DynamicResource Outline}"/></ControlTemplate></Separator.Template></Separator><MenuItem Tag="stop" Header="Остановить сервер" Foreground="{DynamicResource Danger}"/></ContextMenu></ListBox.ContextMenu>
       <ListBox.ItemTemplate><DataTemplate>
        <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="111"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions>
         <TextBlock Text="{Binding Id}" Style="{StaticResource muted}" FontSize="13"/>
         <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0" ToolTip="{Binding Details}">
-         <TextBlock DockPanel.Dock="Right" Text="{Binding Plan}" Style="{StaticResource muted}" Margin="6,0,0,0" MaxWidth="62"/>
+         <TextBlock DockPanel.Dock="Right" Text="{Binding Plan}" Style="{StaticResource muted}" Foreground="{Binding PlanTone}" Margin="6,0,0,0" MaxWidth="78"/>
          <TextBlock Text="{Binding Account}" FontWeight="SemiBold" Foreground="{Binding AccountColor}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
         </DockPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding WindowInfo}">
@@ -138,7 +172,7 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
         </StackPanel>
         <ContentControl Grid.Column="3" Content="{Binding Five}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" ContentTemplate="{StaticResource meter}" Visibility="{Binding Quotas}"/>
         <ContentControl Grid.Column="4" Content="{Binding Week}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" ContentTemplate="{StaticResource meter}" Visibility="{Binding Quotas}"/>
-        <TextBlock Grid.Column="3" Grid.ColumnSpan="2" Text="{Binding Message}" IsHitTestVisible="False" Margin="2,0,10,0" ToolTip="{Binding Summary}" Foreground="{Binding Tone}" Style="{StaticResource muted}"/>
+        <TextBlock Grid.Column="3" Grid.ColumnSpan="2" Text="{Binding Message}" Visibility="{Binding ShowMessage}" Margin="2,0,10,0" ToolTip="{Binding Summary}" Foreground="{Binding Tone}" Style="{StaticResource muted}"/>
         <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
          <Button Tag="open" Content="&#xE8A7;" Width="30" Height="32" ToolTip="Открыть профиль" AutomationProperties.Name="Открыть профиль">
           <Button.Style><Style TargetType="Button" BasedOn="{StaticResource icon}">
@@ -155,32 +189,45 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
        </Grid>
       </DataTemplate></ListBox.ItemTemplate>
      </ListBox>
-     <TextBlock Grid.Row="1" Name="Blank" Text="Нет подходящих профилей" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#73819A" Visibility="Collapsed"/>
+     <TextBlock Grid.Row="1" Name="Blank" Text="Нет подходящих профилей" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" Visibility="Collapsed"/>
     </Grid>
    </Border>
    <DockPanel Grid.Row="3" Margin="2,8,0,0">
-    <Button DockPanel.Dock="Right" Name="Refresh" Style="{StaticResource icon}" Content="&#xE72C;" ToolTip="Обновить лимиты · F5" AutomationProperties.Name="Обновить лимиты"/>
+    <Button DockPanel.Dock="Right" Name="Refresh" ToolTip="Обновить лимиты · F5" AutomationProperties.Name="Обновить лимиты">
+     <Button.Style><Style TargetType="Button" BasedOn="{StaticResource icon}">
+      <Style.Triggers><Trigger Property="Tag" Value="busy">
+       <Setter Property="Foreground" Value="{DynamicResource AccentText}"/><Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
+      </Trigger></Style.Triggers>
+     </Style></Button.Style>
+     <Path Name="RefreshGlyph" Width="18" Height="18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+           Data="M 15.5,6 A 7,7 0 1 0 15.6,11 M 15.5,2 L 15.5,6 11.5,6" RenderTransformOrigin="0.5,0.5">
+      <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
+     </Path>
+    </Button>
     <TextBlock DockPanel.Dock="Right" Name="Sync" Style="{StaticResource muted}" Margin="12,0,3,0"/>
     <TextBlock Name="Note" Style="{StaticResource muted}" Text="Двойной щелчок — открыть профиль" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
    </DockPanel>
   </Grid>
   <Grid Name="Options" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
-   <Border Name="Outside" Background="#100F1932"/>
-   <Border CornerRadius="14" HorizontalAlignment="Right" VerticalAlignment="Top" Width="294" Padding="14" Margin="0,17,22,12" Background="White" BorderBrush="#E2E6EF" BorderThickness="1">
-    <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Color="#162040" Opacity="0.12"/></Border.Effect>
+   <Border Name="Outside" Background="{DynamicResource Scrim}"/>
+   <Border CornerRadius="14" HorizontalAlignment="Right" VerticalAlignment="Top" Width="294" Padding="14" Margin="0,17,22,12" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1">
+    <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Color="#060914" Opacity="0.18"/></Border.Effect>
     <StackPanel>
      <DockPanel Margin="10,0,0,4"><Button DockPanel.Dock="Right" Name="Dismiss" Style="{StaticResource icon}" Content="&#xE711;" FontSize="12" ToolTip="Закрыть · Esc"/><TextBlock Text="Настройки" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
+     <Button Name="Theme" Style="{StaticResource option}" HorizontalContentAlignment="Stretch" ToolTip="Переключить светлую и тёмную темы">
+      <DockPanel><TextBlock Text="Тема"/><TextBlock Name="ThemeName" HorizontalAlignment="Right" Foreground="{DynamicResource AccentText}" FontWeight="SemiBold"/></DockPanel>
+     </Button>
      <TextBlock Text="Режим запуска" Style="{StaticResource muted}" Margin="10,4,0,2"/>
-     <Button Name="Mode" Style="{StaticResource option}" Background="#F4F5F9">
+     <Button Name="Mode" Style="{StaticResource option}" Background="{DynamicResource Field}">
       <Button.ContextMenu><ContextMenu><MenuItem Name="Smart" Header="Умный режим"/><MenuItem Name="Both" Header="Freehand + ChatGPT"/><MenuItem Name="Browser" Header="Только браузер"/></ContextMenu></Button.ContextMenu>
      </Button>
      <Button Style="{StaticResource option}" Name="Auto" Content="Приостановить автообновление" Margin="0,4,0,0" ToolTip="Каждые 60 секунд, пока открыто окно"/>
      <TextBlock Text="Число профилей · 1–500" Style="{StaticResource muted}" Margin="10,9,0,6"/>
-     <DockPanel><Button Name="Apply" Content="Применить" Background="#ECEAFD" Foreground="#4539B6" DockPanel.Dock="Right" Margin="8,0,0,0"/><Border Background="#F4F5F9" CornerRadius="8"><TextBox Name="Amount" MaxLength="3" Padding="10,6"/></Border></DockPanel>
-     <Border Height="1" Background="#EBEDF2" Margin="4,15,4,8"/>
+     <DockPanel><Button Name="Apply" Content="Применить" Background="{DynamicResource AccentSoft}" Foreground="{DynamicResource AccentText}" DockPanel.Dock="Right" Margin="8,0,0,0"/><Border Background="{DynamicResource Field}" CornerRadius="8"><TextBox Name="Amount" MaxLength="3" Padding="10,6"/></Border></DockPanel>
+     <Border Height="1" Background="{DynamicResource Line}" Margin="4,15,4,8"/>
      <Button Name="Batch" Content="Открыть настроенные" Style="{StaticResource option}"/>
      <Button Name="Terminal" Content="Терминал FH" Style="{StaticResource option}"/>
-     <Button Name="StopAll" Content="Остановить все серверы" Style="{StaticResource option}" Foreground="#B42343"/>
+     <Button Name="StopAll" Content="Остановить все серверы" Style="{StaticResource option}" Foreground="{DynamicResource Danger}"/>
     </StackPanel>
    </Border>
   </Grid>
@@ -210,12 +257,62 @@ $script:rowMenu = $ui.Profiles.ContextMenu
 $modes = @{smart='Умный режим';both='Freehand + ChatGPT';browser='Только браузер'}
 $ui.Amount.Text = [string]$script:SlotCount
 
+# Set resources in place: switching theme keeps filters, selection and workers alive.
+function Update-TitleBar {
+    try {
+        $hwnd = [Windows.Interop.WindowInteropHelper]::new($win).Handle
+        if (!$hwnd) { return }
+        if (!('FHStudio.Frame' -as [type])) {
+            Add-Type -Namespace FHStudio -Name Frame -ErrorAction Stop -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+'@
+        }
+        $dark = [int]($script:Cfg.studio_theme -eq 'dark')
+        if ([FHStudio.Frame]::DwmSetWindowAttribute($hwnd,20,[ref]$dark,4)) {
+            [void][FHStudio.Frame]::DwmSetWindowAttribute($hwnd,19,[ref]$dark,4)
+        }
+    } catch { } # Older Windows builds may not support dark title bars.
+}
+function Set-StudioTheme([string]$Theme) {
+    # First column is the default dark palette; second is the original light theme.
+    $light = $Theme -eq 'light'
+    $palette = @{
+        Page='#10131A','#F7F8FA'; Panel='#191D27','#FFFFFF'; Popup='#202531','#FFFFFF'
+        Text='#F0F3FC','#202633'; ControlText='#DFE4F3','#354154'; Muted='#A6B2C9','#627087'
+        IconText='#BBC6DF','#576477'; Field='#2C3242','#F4F5F9'; Outline='#343D50','#DFE3EC'
+        Line='#282F3E','#EFF1F5'; Hover='#242A39','#F6F7FC'; Selected='#2B3050','#F0F0FF'
+        Track='#353E50','#E5E9F0'; Thumb='#56627D','#BCC5D6'; Scrim='#8005070C','#100F1932'
+        Over='#19C0C7FF','#10545495'; Down='#30C0C7FF','#24545495'; Focus='#A79FFF','#786FE9'
+        Primary='#6556E6','#5548DA'; AccentSoft='#37345D','#ECEAFD'; AccentText='#B6ADFF','#5141B5'
+        Healthy='#3DD4A5','#15AD86'; Success='#63E1B8','#08775B'; Stale='#7F8CA6','#98A4B5'
+        Caution='#F4B85B','#EB9A21'; Warning='#FFD088','#93560B'; Low='#FF718A','#E04D64'; Danger='#FF8DA1','#B42343'
+    }
+    foreach ($key in $palette.Keys) {
+        $brush = [Windows.Media.Brush]($palette[$key][[int]$light])
+        $brush.Freeze()
+        $win.Resources[$key] = $brush
+    }
+    $script:Cfg.studio_theme = if ($light) { 'light' } else { 'dark' }
+    $ui.ThemeName.Text = if ($light) { 'Светлая' } else { 'Тёмная' }
+}
+$win.Add_SourceInitialized({ Update-TitleBar })
+Set-StudioTheme $script:Cfg.studio_theme
+$ui.Theme.Add_Click({
+    if ($script:Cfg.studio_theme -eq 'light') { Set-StudioTheme dark } else { Set-StudioTheme light }
+    Update-TitleBar
+    Show-StudioRows -Rebuild
+    Save-Config -Path $script:CfgFile -Cfg $script:Cfg
+})
+
 function New-StudioRow($s) {
     $lim = $s.Limits
     $info = Format-LimitsSummary $s
     $mismatch = $s.Email -and $lim.codex_email -and ([string]$s.Email).Trim() -ne ([string]$lim.codex_email).Trim()
+    $reason = $info.Text -replace ' · R — повторить$', ' · F5 — повторить'
     $age = if ($lim.last_ok) {[DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$lim.last_ok} else {3600}
     $recent = $lim.state -eq 'error' -and $age -ge 0 -and $age -lt 3600
+    if ($recent) { $reason += " · кэш $([Math]::Floor($age / 60)) мин" }
     $stale = $recent -or $script:InitialCache -or $lim.stale -or $script:LimitsWarning
     $five = $week = $null
     $unusual = $false
@@ -228,8 +325,9 @@ function New-StudioRow($s) {
             $meter = [pscustomobject]@{
                 Value=$v; Percent=$pct; Reset=$reset
                 Tip = "$(Format-WindowLabel $w.minutes) · осталось $pct · сброс через $reset"
-                Color = if ($stale) {'#98A4B5'} elseif ($v -le 10) {'#E04D64'} elseif ($v -le 25) {'#EB9A21'} else {'#15AD86'}
+                Color = if ($stale) {$win.Resources['Stale']} elseif ($v -le 10) {$win.Resources['Low']} elseif ($v -le 25) {$win.Resources['Caution']} else {$win.Resources['Healthy']}
             }
+            if ($recent) { $meter.Tip = $reason + "`n" + $meter.Tip }
             if ($w.minutes -eq 300 -and !$five) { $five = $meter }
             elseif ($w.minutes -eq 10080 -and !$week) { $week = $meter }
             else { $unusual = $true }
@@ -240,10 +338,14 @@ function New-StudioRow($s) {
     $server = if ($s.Running) {'Сервер активен'} else {'Сервер выключен'}
     $account = if ($s.Email) {[string]$s.Email} elseif ($s.Configured) {"Профиль $($s.Slot)"} else {'Пустой профиль'}
     $notice = if ($mismatch) { 'Другая почта Codex' }
-        elseif ($recent) { 'Сбой · кэш ' + [Math]::Floor($age / 60) + ' мин' }
-        elseif (!$show -and $info.Text) { $info.Text }
+        elseif ($recent) { $reason }
+        elseif ($lim.state -eq 'unlinked' -and $s.SignedIn) { 'Лимиты не подключены · ⋯' }
+        elseif ($lim.state -eq 'signed_out') { 'Нужен повторный вход · ⋯' }
+        elseif ($lim.state -eq 'pending') { 'Ожидание данных · F5' }
+        elseif ($lim.state -eq 'banned') { 'Аккаунт заблокирован' }
+        elseif (!$show -and $reason) { $reason }
         elseif ($show -and $stale) { 'Данные из кэша' } else { '' }
-    $plan = if ($recent) { 'Кэш ' + [Math]::Floor($age/60) + 'м' }
+    $plan = if ($recent) { 'Сбой · ' + [Math]::Floor($age/60) + 'м' }
         elseif ($lim.plan -and $show -and $stale) { "~$($lim.plan)" }
         elseif ($lim.previous_plan -and $show) { "$($lim.previous_plan)→$($lim.plan)" }
         elseif ($s.SignedIn -and !$mismatch) { $lim.plan } else { '' }
@@ -251,17 +353,19 @@ function New-StudioRow($s) {
         'open' {'Открыто'} 'starting' {'Запуск'} 'closed' { if ($s.Running) {'В фоне'} else {'Закрыто'} } default {'Неизвестно'}
     }
     $dot = switch ($s.WindowState) {
-        'open' {'#0BA27A'} 'starting' {'#DC9422'} 'closed' { if ($s.Running) {'#7563D6'} else {'#B3BDCB'} } default {'#AC91A7'}
+        'open' {$win.Resources['Healthy']} 'starting' {$win.Resources['Caution']} 'closed' { if ($s.Running) {$win.Resources['AccentText']} else {$win.Resources['Muted']} } default {$win.Resources['Muted']}
     }
     [pscustomobject]@{
         Source=$s; Id=$s.Slot; Account=$account; Plan=$plan
-        AccountColor=if ($s.Configured -or $s.SignedIn) {'#253047'} else {'#8994A5'}
+        PlanTone=if ($recent) {$win.Resources['Warning']} else {$win.Resources['Muted']}
+        AccountColor=if ($s.Configured -or $s.SignedIn) {$win.Resources['Text']} else {$win.Resources['Muted']}
         Details=("$account · $login · $plan`n$notice").Trim()
         Status=$status; Dot=$dot; WindowInfo="$status · $server"
-        Ink=if ($s.WindowState -eq 'open') {'#08775B'} elseif ($s.Running) {'#5E50B7'} else {'#65738A'}
-        Summary=$info.Text; Message=if (!$show) { if ($s.Configured -or $s.SignedIn) {$notice} else {'—'} } else {''}
+        Ink=if ($s.WindowState -eq 'open') {$win.Resources['Success']} elseif ($s.Running) {$win.Resources['AccentText']} else {$win.Resources['Muted']}
+        Summary=$notice; Message=if (!$show) { if ($notice) {$notice} else {'—'} } else {''}
+        ShowMessage=if ($show) {'Collapsed'} else {'Visible'}
         Quotas=if ($show) {'Visible'} else {'Collapsed'}; Five=$five; Week=$week
-        Tone=if ($mismatch -or $info.Color -eq 'Red') {'#C12C49'} elseif ($info.Color -eq 'Yellow') {'#995708'} else {'#748197'}
+        Tone=if ($mismatch -or $info.Color -eq 'Red') {$win.Resources['Danger']} elseif ($info.Color -eq 'Yellow') {$win.Resources['Warning']} else {$win.Resources['Muted']}
     }
 }
 function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
@@ -278,9 +382,10 @@ function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
         $opened = $s.WindowState -in 'open','starting'
         if ($opened) { $counts.Opened++ }
         if ($s.Running) { $counts.Servers++ }
-        if ($s.Configured) { $counts.Configured++ } else { $counts.Empty++ }
+        $empty = !$s.Configured -and (Test-EmptySlot $s)
+        if ($s.Configured) { $counts.Configured++ } elseif ($empty) { $counts.Empty++ }
         if (($filter -eq 'Opened' -and !$opened) -or ($filter -eq 'Servers' -and !$s.Running) -or
-            ($filter -eq 'Configured' -and !$s.Configured) -or ($filter -eq 'Empty' -and $s.Configured)) { continue }
+            ($filter -eq 'Configured' -and !$s.Configured) -or ($filter -eq 'Empty' -and !$empty)) { continue }
         if ($term -match '^\d+$') { if ([string]$s.Slot -ne $term) { continue } }
         elseif ($term -and $row.Account.IndexOf($term,[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         if ($s.Slot -eq $SelectId) { $idx = $i }
@@ -295,6 +400,7 @@ function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
     $ui.Found.Text = if ($term) {"$i из $($counts[$filter])"} else {[string]$i}
     $ui.Blank.Visibility = if ($i) {'Collapsed'} else {'Visible'}
     $ui.Profiles.ItemsSource = $items
+    if ($rowMenu.IsOpen) { Update-RowMenu (Get-RowActionTarget) }
     if ($i) {
         $ui.Profiles.SelectedIndex = $idx
         if ($script:focusId -or $term) { $ui.Profiles.ScrollIntoView($items[$idx]) }
@@ -308,10 +414,18 @@ function Set-StudioOptions([bool]$Visible) {
         [void]$ui.Mode.Focus()
     } else { [void]$ui.Settings.Focus() }
 }
+function Update-RowMenu($target) {
+    $canLink = (Test-CanLinkLimits $target) -and !$linkProcess
+    $link = $rowMenu.Items[1]
+    $link.IsEnabled = $canLink
+    $link.Visibility = if ($canLink) { 'Visible' } else { 'Collapsed' }
+    $link.Header = if ($target.Limits.state -eq 'signed_out') { 'Повторить вход для лимитов' } else { 'Подключить лимиты' }
+    $rowMenu.Items[3].IsEnabled = [bool]$target.Running
+}
 function Open-RowMenu($row, $anchor) {
     if (!$row) { return }
     $script:actionSlot = [int]$row.Source.Slot
-    $rowMenu.Items[3].IsEnabled = [bool]$row.Source.Running
+    Update-RowMenu $row.Source
     $rowMenu.PlacementTarget = $anchor
     $rowMenu.Placement = 'Bottom'
     $rowMenu.IsOpen = $true
@@ -320,9 +434,30 @@ function Get-RowActionTarget {
     # A background refresh may reorder a filtered list while its menu is open.
     return $slots | Where-Object { $_.Slot -eq $script:actionSlot } | Select-Object -First 1
 }
+# The same WPF animation spans cache lookup and the network check, including F5 and auto.
+function Update-RefreshIndicator {
+    $active = $refreshProc -or ($jobPS -and $operationName -in 'opening','manual','resize')
+    if ($active -eq ($ui.Refresh.Tag -eq 'busy')) { return }
+    $rotation = $ui.RefreshGlyph.RenderTransform
+    $anim = $null
+    if ($active) {
+        $ui.Refresh.Tag = 'busy'
+        $ui.Refresh.ToolTip = 'Идёт обновление лимитов…'
+        $anim = [Windows.Media.Animation.DoubleAnimation]::new(0,360,[Windows.Duration]::new([TimeSpan]::FromMilliseconds(950)))
+        $anim.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    } else {
+        $ui.Refresh.Tag = $null
+        $ui.Refresh.ToolTip = 'Обновить лимиты · F5'
+    }
+    $rotation.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty,$anim)
+}
+function Request-Refresh {
+    if (!$refreshProc -and !(Test-Busy)) { Invoke-StudioWork manual }
+}
 function Stop-Refresh {
     Stop-BackgroundProcess $script:refreshProc
     $script:refreshProc = $script:LimitsOutput = $null
+    Update-RefreshIndicator
 }
 function Start-Refresh([string]$Kind) {
     if ($refreshProc -or $linkProcess) { return }
@@ -330,6 +465,7 @@ function Start-Refresh([string]$Kind) {
     if (Has-LinkedLimits $slots) {
         $script:refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount -Automatic:($Kind -eq 'auto') -Opening:($Kind -eq 'opening')
     } else { $script:LimitsWarning = 'Лимиты не подключены' }
+    Update-RefreshIndicator
 }
 
 # Keep synchronous WSL calls, including the delay in Open-Slot, off the dispatcher.
@@ -342,7 +478,23 @@ $worker = {
     $script:StartingSlots = $windowsMap
     $script:StartingServers = $serversMap
     $message = ''
+    $expanded = $false
     switch ($operation) {
+        empty {
+            # The browser or a second Studio can have filled this slot since the last refresh.
+            $wanted = [Math]::Max([int]$target,[int]$count)
+            $item = Get-SlotsState -Count $wanted -CacheOnly | Where-Object Slot -eq $target | Select-Object -First 1
+            if (!(Test-EmptySlot $item)) {
+                $message = "Профиль #$target не подтверждён как пустой. Обновите список."
+                break
+            }
+            if ($wanted -gt $count) {
+                $expanded = $true
+                $count = $wanted
+                Sync-WslSlotCount -Distro $WslDistro -Count $count
+            }
+            $message = Open-Slot -Slot $target -Mode $modeName -AlreadyRunning $false -SignedIn $false
+        }
         open { $message = Open-Slot -Slot $target.Slot -Mode $modeName -AlreadyRunning $target.Running -SignedIn $target.SignedIn }
         stop {
             Stop-FreehandSlot -Target $target
@@ -354,7 +506,7 @@ $worker = {
         resize { Sync-WslSlotCount -Distro $WslDistro -Count $count }
     }
     $data = @(Get-SlotsState -Count $count -CacheOnly)
-    [pscustomobject]@{Data=$data; Message=$message; Recheck=$script:RecheckServersAt; Count=$script:SlotCount}
+    [pscustomobject]@{Data=$data; Expanded=$expanded; Message=$message; Recheck=$script:RecheckServersAt; Count=$script:SlotCount}
 }
 function Invoke-StudioWork($operation, $target) {
     if ($jobPS) { return }
@@ -364,6 +516,7 @@ function Invoke-StudioWork($operation, $target) {
     [void]$jobPS.AddScript($worker.ToString()).AddArgument($managerFile).AddArgument($script:CfgFile).AddArgument($operation).AddArgument($target).AddArgument($script:Cfg.default_mode).AddArgument($script:SlotCount).AddArgument($script:StartingSlots).AddArgument($script:StartingServers)
     $script:pending = $jobPS.BeginInvoke()
     $ui.Sync.Text = 'Обновление статусов…'
+    Update-RefreshIndicator
 }
 function Complete-StudioWork {
     try {
@@ -371,6 +524,11 @@ function Complete-StudioWork {
         if (!$result.Data) { throw 'Нет данных FH Menu' }
         $script:slots = @($result.Data)
         $script:SlotCount = $result.Count
+        if ($result.Expanded) {
+            $script:Cfg.slot_count = $script:SlotCount
+            $ui.Amount.Text = [string]$script:SlotCount
+            Save-Config -Path $script:CfgFile -Cfg $script:Cfg
+        }
         $script:RecheckServersAt = $result.Recheck
         if ($result.Message) { $ui.Note.Text = $result.Message }
         Show-StudioRows -Rebuild -SelectId $script:focusId
@@ -382,7 +540,7 @@ function Complete-StudioWork {
         $ui.Note.Text = 'Ошибка FH Menu. Проверьте WSL в терминале.'
         $queue.Clear()
         $script:RecheckServersAt = [datetime]::MaxValue
-    } finally { $jobPS.Dispose(); $script:jobPS = $null }
+    } finally { $jobPS.Dispose(); $script:jobPS = $null; Update-RefreshIndicator }
 }
 function Test-Busy {
     if ($jobPS -or $linkProcess) { $ui.Note.Text = 'Дождитесь завершения операции.'; return $true }
@@ -406,10 +564,27 @@ function Invoke-Quick([switch]$EmptySlot) {
         return
     }
     [void](Update-ProfileWindows $slots (Get-ProfileWindows))
-    if ($EmptySlot) { $item = $slots | Where-Object { !$_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1 }
-    else { $item = Get-NextReadySlot -Slots $slots -After $last }
+    if ($EmptySlot) {
+        $item = $slots | Where-Object { Test-EmptySlot $_ } | Select-Object -First 1
+        if ($item) { $id = [int]$item.Slot }
+        elseif (!$slots.Count -or @($slots | Where-Object { !$_.Limits.state }).Count) {
+            $ui.Note.Text = 'Не удалось проверить свободные профили. Нажмите F5.'; return
+        } elseif ($script:SlotCount -ge 500) {
+            $ui.Note.Text = 'Свободных профилей нет. Достигнут предел 500.'; return
+        } else {
+            $id = $script:SlotCount + 1
+            if (!(Confirm-Studio "Свободных профилей нет. Добавить пустой профиль #$id и открыть его?")) { return }
+            if (Test-Busy) { return }
+        }
+        $script:filter = 'All'; $ui.Search.Clear()
+        $script:last = $script:focusId = $id
+        $ui.Note.Text = "Открываю пустой профиль #$id…"
+        Invoke-StudioWork empty $id
+        return
+    }
+    $item = Get-NextReadySlot -Slots $slots -After $last
     if (!$item) {
-        $ui.Note.Text = if ($EmptySlot) {'Нет свободных пустых слотов.'} else {'Нет свободного профиля с подтверждённым остатком больше 10% по всем доступным лимитам.'}
+        $ui.Note.Text = 'Нет свободного профиля с подтверждённым остатком больше 10% по всем доступным лимитам.'
         return
     }
     $script:filter = 'All'; $ui.Search.Clear()
@@ -432,7 +607,7 @@ function Start-StudioConsole([int]$LinkId) {
     if ($LinkId) {
         if (Test-Busy) { return }
         Stop-Refresh
-        $cmd = ". '$file' -ConfigPath '$cfgPath' -LibraryOnly; Link-SlotLimits -Slot $LinkId"
+        $cmd = ". '$file' -ConfigPath '$cfgPath' -LibraryOnly; Link-SlotLimits -Slot $LinkId; exit `$LASTEXITCODE"
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     $proc = Start-Process "$PSHOME\powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -PassThru -ErrorAction Stop
@@ -443,13 +618,17 @@ function Update-StudioTick {
     if ($jobPS) { if ($pending.IsCompleted) { Complete-StudioWork }; return }
     if ($linkProcess) {
         $ui.Sync.Text = 'Подключение в терминале…'
-        if ($linkProcess.HasExited) { $linkProcess.Dispose(); $script:linkProcess = $null; Invoke-StudioWork manual }
+        if ($linkProcess.HasExited) {
+            $ui.Note.Text = Get-LinkResultNote $linkProcess.ExitCode
+            $linkProcess.Dispose(); $script:linkProcess = $null; Invoke-StudioWork manual
+        }
         return
     }
     if ($refreshProc) {
         if ($now -gt $script:RefreshDeadline) {
             Stop-Refresh
             $script:LimitsWarning = 'Тайм-аут · показан кэш'
+            Show-StudioRows -Rebuild
             $script:NextLimitsAt = $now.AddSeconds(60)
         } elseif ($refreshProc.HasExited -and $script:LimitsOutput.IsCompleted) {
             Receive-BackgroundLimits $slots $refreshProc.ExitCode $script:LimitsOutput
@@ -522,7 +701,7 @@ $ui.Profiles.Add_ContextMenuOpening({
     $script:actionSlot = [int]$row.Source.Slot
     $rowMenu.ClearValue([Windows.Controls.ContextMenu]::PlacementProperty)
     $rowMenu.ClearValue([Windows.Controls.ContextMenu]::PlacementTargetProperty)
-    $rowMenu.Items[3].IsEnabled = [bool]$row.Source.Running
+    Update-RowMenu $row.Source
 })
 foreach ($option in $rowMenu.Items) {
     if ($option -is [Windows.Controls.MenuItem]) {
@@ -531,7 +710,7 @@ foreach ($option in $rowMenu.Items) {
             if (!$target) {return}
             switch ($this.Tag) {
                 'launch' { Open-StudioSlot $target }
-                'link' { Start-StudioConsole $target.Slot }
+                'link' { if (Test-CanLinkLimits $target) { Start-StudioConsole $target.Slot } }
                 'stop' { if ($target.Running) { Request-Stop $target.Slot } }
             }
         })
@@ -563,7 +742,7 @@ $ui.Batch.Add_Click({
         $ui.Batch.Content = 'Отменить очередь'
     }
 })
-$ui.Refresh.Add_Click({ if (!$refreshProc -and !(Test-Busy)) { Invoke-StudioWork manual } })
+$ui.Refresh.Add_Click({ Request-Refresh })
 $ui.Auto.Add_Click({
     $script:AutoLimits = !$script:AutoLimits
     if ($script:AutoLimits) { $script:NextLimitsAt = [datetime]::UtcNow; $ui.Auto.Content = 'Приостановить автообновление' }
@@ -611,7 +790,7 @@ $win.Add_PreviewKeyDown({
     }
     if ($_.Key -eq 'F' -and [Windows.Input.Keyboard]::Modifiers -eq 'Control') { [void]$ui.Search.Focus(); $ui.Search.SelectAll() }
     elseif ($_.Key -eq 'Escape') { if ($script:pendingReady) { $ui.Note.Text='Быстрый запуск отменён.'; $script:pendingReady=$false }; $ui.Search.Clear(); [void]$ui.Profiles.Focus() }
-    elseif ($_.Key -eq 'F5') { if (!(Test-Busy)) { Invoke-StudioWork manual } }
+    elseif ($_.Key -eq 'F5') { if (!$_.IsRepeat) { Request-Refresh } }
     elseif ($_.Key -eq 'Return') {
         if ([Windows.Input.Keyboard]::FocusedElement -is [Windows.Controls.Button] -and !$ui.Quick.IsKeyboardFocused) {return}
         if (!$_.IsRepeat) { Invoke-Quick }
@@ -624,6 +803,7 @@ try { [void]$win.ShowDialog() }
 finally {
     $timer.Stop()
     Stop-Refresh
-    if ($jobPS) { $jobPS.Stop(); $jobPS.Dispose() }
+    if ($jobPS) { $jobPS.Stop(); $jobPS.Dispose(); $script:jobPS = $null }
+    Update-RefreshIndicator
     if ($linkProcess) { $linkProcess.Dispose() }
 }

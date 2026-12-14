@@ -73,11 +73,37 @@ case "$ACTION" in
     limits)
         mkdir -p "$CX_DIR"
         chmod 700 "$CX_DIR"
+        # A second menu can still show an old unlinked row. Serialize by slot,
+        # then check again here, before starting login or invalidating the cache.
+        exec 9>"$FH_DIR/.limits-link.lock"
+        if ! flock -n 9; then
+            echo "Profile #$SLOT: connection already in progress." >&2
+            exit 75
+        fi
+        if [ -f "$CX_DIR/auth.json" ]; then
+            # Only an explicit sign-out newer than the last login allows recovery.
+            if ! python3 - "$FH_DIR" <<'PYLINK'
+import json, sys
+from pathlib import Path
+slot = Path(sys.argv[1])
+try:
+    info = json.loads((slot / 'limits-cache.json').read_text(encoding='utf-8'))
+    if info.get('state') == 'signed_out' and float(info['checked']) >= (slot / 'codex/auth.json').stat().st_mtime:
+        sys.exit(0)
+except (OSError, ValueError, AttributeError, KeyError, TypeError):
+    pass
+sys.exit(1)
+PYLINK
+            then
+                echo "Profile #$SLOT: limits already connected." >&2
+                exit 73
+            fi
+        fi
         if [ ! -f "$CX_DIR/config.toml" ]; then
             printf 'cli_auth_credentials_store = "file"\n' > "$CX_DIR/config.toml"
             chmod 600 "$CX_DIR/config.toml"
         fi
-        "$HOME/.local/bin/codex" login "$@"
+        "$HOME/.local/bin/codex" login "$@" 9>&-
         if [ -f "$CX_DIR/auth.json" ]; then
             chmod 600 "$CX_DIR/auth.json"
         fi

@@ -65,6 +65,7 @@ function Load-Config {
         chrome_user_data_dir = (Join-Path $defaultDataDir "browsers\chrome")
         slot_count           = 10
         default_mode         = "smart"
+        studio_theme         = "dark"
     }
     if (Test-Path $Path) {
         try {
@@ -77,6 +78,7 @@ function Load-Config {
                 $n = [int]$loaded.slot_count
                 if ($n -ge 1 -and $n -le 500) { $cfg.slot_count = $n }
             }
+            if ($loaded.studio_theme -eq "light") { $cfg.studio_theme = "light" }
             if ($loaded.default_mode -in @("smart", "both", "browser")) { $cfg.default_mode = [string]$loaded.default_mode }
         } catch {}
     }
@@ -346,6 +348,17 @@ function Test-SlotAvailable {
     return ($Item.WindowState -eq 'closed' -or ($Item.WindowState -eq 'unknown' -and -not $Item.Running))
 }
 
+function Test-EmptySlot($Item) {
+    # A closed window alone does not mean a profile is unused.
+    return (!$Item.Configured -and !$Item.SignedIn -and !$Item.Running -and !$Item.HasCookies -and
+        !$Item.Email -and $Item.Limits.state -eq 'unlinked' -and (Test-SlotAvailable $Item))
+}
+
+function Test-CanLinkLimits($Item) {
+    # Cache misses, transport failures and quota exhaustion are not sign-outs.
+    return ($Item.SignedIn -and $Item.Limits.state -in 'unlinked','signed_out')
+}
+
 function Get-NextReadySlot {
     param($Slots, [int]$After = 0)
 
@@ -594,6 +607,15 @@ function Open-Slot {
     return $note
 }
 
+function Get-LinkResultNote([int]$Code) {
+    switch ($Code) {
+        0  { 'Вход завершён. Статус лимитов — в строке профиля.' }
+        73 { 'Лимиты уже подключены. Повторный вход не нужен.' }
+        75 { 'Подключение уже выполняется в другом окне.' }
+        default { 'Подключение не завершено. Проверьте статус профиля.' }
+    }
+}
+
 function Link-SlotLimits {
     param([int]$Slot)
     try { Clear-Host } catch {}
@@ -801,7 +823,7 @@ if ($Next) {
 
 if ($NextEmpty) {
     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-    $candidate = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
+    $candidate = $slots | Where-Object { Test-EmptySlot $_ } | Select-Object -First 1
     if ($candidate) {
         Write-Host (Open-Slot -Slot $candidate.Slot -Mode $initialMode -AlreadyRunning:([bool]$candidate.Running) -SignedIn:([bool]$candidate.SignedIn)) -ForegroundColor Green
     } else {
@@ -1209,7 +1231,7 @@ try {
                 }
             }
             '^E$' {
-                $emptySlot = $slots | Where-Object { -not $_.Configured -and (Test-SlotAvailable $_) } | Select-Object -First 1
+                $emptySlot = $slots | Where-Object { Test-EmptySlot $_ } | Select-Object -First 1
                 if ($emptySlot) {
                     $statusNote = Open-Slot -Slot $emptySlot.Slot -Mode $mode -AlreadyRunning:([bool]$emptySlot.Running) -SignedIn:$false
                     $pageIdx = [int][Math]::Floor(($emptySlot.Slot - 1) / $pageSize)
@@ -1234,33 +1256,31 @@ try {
                     $statusNote = "Подгружено слотов: $($toOpen.Count)."
                 }
             }
-            '^L$' {
-                $needLim = $slots | Where-Object { $_.SignedIn -and ($_.Limits.state -ne "ok") } | Select-Object -First 1
-                if ($needLim) {
-                    Stop-BackgroundProcess $refreshProc
-                    $refreshProc = $null
-                    Link-SlotLimits -Slot $needLim.Slot
-                    $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-                    if (Has-LinkedLimits $slots) { $refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount }
-                    $pageIdx = [int][Math]::Floor(($needLim.Slot - 1) / $pageSize)
-                    $statusNote = "Лимиты слота #$($needLim.Slot) подключены, идёт обновление..."
-                    $needFullRedraw = $true
+            '^L(\d*)$' {
+                $specified = $Matches[1]
+                $target = if ($specified) {
+                    $slots | Where-Object { $_.Slot -eq [int]$specified } | Select-Object -First 1
                 } else {
-                    $statusNote = "У всех вошедших слотов лимиты уже подключены (для перепривязки: L1..L$($script:SlotCount))."
+                    $slots | Where-Object { (Test-CanLinkLimits $_) -and $_.Limits.state -eq 'unlinked' } | Select-Object -First 1
                 }
-            }
-            '^L(\d+)$' {
-                $n = [int]$Matches[1]
-                if ($n -lt 1 -or $n -gt $script:SlotCount) {
-                    $statusNote = "Слот #$n вне диапазона 1..$($script:SlotCount)."
+                if (!$target -and $specified) {
+                    $statusNote = "Слот #$specified вне диапазона 1..$($script:SlotCount)."
+                } elseif (!$target) {
+                    $statusNote = 'Нет вошедших профилей без лимитов. R — обновить.'
+                } elseif (!$target.SignedIn) {
+                    $statusNote = "Сначала войдите в Freehand в профиле #$($target.Slot)."
+                } elseif (!(Test-CanLinkLimits $target)) {
+                    $statusNote = "Повторное подключение #$($target.Slot) недоступно. R — обновить."
                 } else {
+                    $n = $target.Slot
                     Stop-BackgroundProcess $refreshProc
                     $refreshProc = $null
                     Link-SlotLimits -Slot $n
-                    $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
+                    $linkCode = $LASTEXITCODE
+                    $slots = @(Get-SlotsState -Count $script:SlotCount -CacheOnly)
                     if (Has-LinkedLimits $slots) { $refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount }
                     $pageIdx = [int][Math]::Floor(($n - 1) / $pageSize)
-                    $statusNote = "Лимиты слота #$n подключены, идёт обновление..."
+                    $statusNote = Get-LinkResultNote $linkCode
                     $needFullRedraw = $true
                 }
             }
