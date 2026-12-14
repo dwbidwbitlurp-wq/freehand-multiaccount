@@ -25,7 +25,7 @@ if (-not $DataDir) { $DataDir = Join-Path $env:USERPROFILE "Freehand" }
 if (-not $WslDistro) { $WslDistro = "Ubuntu" }
 
 $BinDir = Join-Path $env:USERPROFILE ".local\bin"
-$cmdPatterns = @("fh-menu.cmd", "fh-next.cmd", "fh-new.cmd", "fh-all.cmd", "fh-status.cmd", "fh-slot.cmd")
+$cmdPatterns = @("fh-studio.cmd", "fh-menu.cmd", "fh-next.cmd", "fh-new.cmd", "fh-all.cmd", "fh-status.cmd", "fh-slot.cmd")
 foreach ($i in 1..10) {
     $cmdPatterns += @("fh$i.cmd", "fh$i-cli.cmd", "fh$i-login.cmd", "fh$i-limits.cmd", "fh$i-browser.cmd")
 }
@@ -34,7 +34,7 @@ foreach ($name in $cmdPatterns) {
     if (Test-Path $p) { Remove-Item $p -Force }
 }
 
-foreach ($f in @("freehand-manager.ps1", "Freehand-Manager.cmd")) {
+foreach ($f in @("freehand-studio.ps1", "Freehand-Studio.cmd", "freehand-manager.ps1", "Freehand-Manager.cmd")) {
     $p = Join-Path $DataDir $f
     if (Test-Path $p) { Remove-Item $p -Force }
 }

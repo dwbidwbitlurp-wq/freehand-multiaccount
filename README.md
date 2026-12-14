@@ -17,7 +17,11 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
   - Scale up or down anytime right inside the console manager (`+` adds 5 slots, `+N` adds `N`, `S 25` sets exact total, up to 500) with automatic pagination (`<` / `>` or arrow keys).
 - **Non-blocking 5-hour & weekly rate limits:**
   - Displays live quota remaining (`5ч` / `Нед`) and time until reset next to each account, using the same official `codex app-server` (`account/rateLimits/read`) mechanism that Microsoft Freehand uses in `freehand/limits.py`.
-  - Updates asynchronously in the background with an in-place `[обн. /]` indicator — never blanks the screen or blocks keyboard input.
+  - `fh-menu` shows cached values (`~`) and requests fresh limits every time you open it. Only while the menu is open, it checks again every 60 seconds. Press `T` to pause/resume, `R` to refresh on demand. `-NoAutoRefresh` skips the timer but still checks on open.
+  - Each meter shows **remaining** percent and a reset countdown to its right. Yellow means 25% or less, red 5% or less, gray cached. Other window lengths use their own labels instead of the two meters.
+  - At most two linked slots are checked concurrently, with no overlapping menu batches. On larger installations each periodic batch selects up to 20 of the oldest entries. Faults and service throttling trigger longer retry intervals.
+  - The manager retries a connection failure, timeout or temporary service outage once. If that still fails, the last confirmed reading (under one hour old) appears in gray with its age and reason, e.g. `~сеть 2м`. This is not a current quota. Access and login errors replace the meter instead. After a `429`, menu requests for that slot pause for five minutes, even with `R`.
+  - A plan change (such as `PLUS→FREE`) is not proof of subscription expiry. Expiry or account restrictions are shown only on explicit provider signals; sign-in, permission and network errors are separate.
   - Warns immediately (`[!] другая почта`) if a slot's rate-limit login belongs to a different email than its Freehand login.
 - **RAM-friendly by design:**
   - **Smart mode (default):** opens only the lightweight Freehand UI for already signed-in slots (skipping the heavy `chatgpt.com` tab to save ~200+ MB RAM per open account), while still opening `chatgpt.com` + `Freehand` for empty/new slots.
@@ -28,9 +32,9 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
 ## Console Manager Preview
 
 ```text
-  № Окно       СРВ Профиль                   Лимиты и время до сброса
-  1 открыто    ВКЛ account1@example.com      Лимиты: ожидание (R)
-  2 закрыто    ФОН account2@example.com      Лимиты: ожидание (R)
+  № Окно       СРВ Профиль                   Тариф      5 ч    Сброс    Нед.   Сброс
+  1 открыто    ВКЛ account1@example.com      PLUS        78%   2ч 15м     51%   3д 4ч
+  2 закрыто    ФОН account2@example.com      PRO         24%      36м      4%   1д 8ч
   3 закрыто    -   account3@example.com      Лимиты: не подкл. (L3)
 ```
 
@@ -60,6 +64,21 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -WslDistro "Ubuntu-24.04" -BrowserExe "C:\Program Files\Google\Chrome\Application\chrome.exe"
    ```
 3. Launch the interactive manager via **`Win + R` → `fh-menu`** (or double-click `Freehand-Manager.cmd` in your `DataDir`).
+
+## Freehand Studio and Quick Start
+
+Use **Win + R → `fh-studio`**, open `Freehand-Studio.cmd` in the installation directory, or enter `G` in `fh-menu`. Both surfaces use the same profile configuration. Studio provides search (Ctrl+F), filters, refresh (F5), slot controls and access to the original console. UI labels are Russian.
+
+![Freehand Studio with synthetic example accounts](studio-example.png)
+
+**Quick Start**, `Enter`, `N` and `fh-next` select the next signed-in, available profile with fresh data and **strictly more than 10%** in each available 5h and weekly window. Open or launching windows, errors, mismatched emails, stale and unknown limits are skipped. Wait for a running quota check or cancel the pending selection with Esc. Enter a slot number or double-click a row to choose manually.
+
+### Sound, context and recovery
+
+- The top-right ring shows the **last request** relative to the model's context window. It is not a history-integrity indicator. Unknown usage displays a dash. Usage can decrease after context reduction.
+- Click or press a key in the page to allow browser audio. The speaker toggles sounds. Click the ring or arrow to preview the three signals, adjust volume or mute helper sounds separately. Signals are for the currently open chat. Manual stops are silent.
+- With an empty composer, **Продолжить безопасно** appears after a failed or usage-limited turn. It sends a new message asking the model to verify work before continuing, not an automatic replay of the prior command. It cannot roll back side effects; verify important actions yourself.
+- In Shared mode, **Продолжить здесь** asks for confirmation to interrupt an active turn in another updated web slot. It waits for a matching release, the writer lock and the source helpers before submitting a new turn. Unavailable peers, queued messages and unconfirmed stops prevent takeover. Independent background programs and completed operations are not rolled back. Start typing to restore the normal send control.
 
 ## Shared chats and subagents
 
@@ -104,10 +123,12 @@ If the server started before the update, you may need to restart it once. Wait f
 | Key | Action |
 |---|---|
 | `1`..`N` | Open a specific slot by number |
-| `N` or `Enter` | Load the next configured slot in order (`1 → 2 → 3…`) |
+| `N` or `Enter` | Open the next available slot with >10% remaining |
+| `G` | Open the Studio window |
 | `E` | Open the next **empty** slot to sign in / register a new account |
 | `A` | Load all configured slots sequentially (with a 3s pause between windows) |
 | `L` / `L1`..`LN` | Link 5h/weekly rate limits for the next signed-in slot or slot `N` (one-time 1-click OAuth in that slot's browser profile) |
+| `T` | Pause/resume the automatic one-minute refresh |
 | `R` | Refresh statuses and re-fetch live limits in the background (non-blocking) |
 | `+` / `+N` | Add 5 slots (or `N` slots, e.g. `+10`) |
 | `S N` | Set exact total slot count (e.g. `S 25`, range `1..500`) |

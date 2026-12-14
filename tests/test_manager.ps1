@@ -16,7 +16,8 @@ Write-Host "[1/4] Parsing all PowerShell scripts..." -ForegroundColor Cyan
 $psFiles = @(
     (Join-Path $RepoRoot "install.ps1"),
     (Join-Path $RepoRoot "uninstall.ps1"),
-    (Join-Path $RepoRoot "windows\freehand-manager.ps1")
+    (Join-Path $RepoRoot "windows\freehand-manager.ps1"),
+    (Join-Path $RepoRoot "windows\freehand-studio.ps1")
 )
 foreach ($f in $psFiles) {
     $tokens = $null; $errors = $null

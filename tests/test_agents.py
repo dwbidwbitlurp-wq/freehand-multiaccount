@@ -110,6 +110,12 @@ class Fake(BaseHTTPRequestHandler):
             messages[-1],
         )
         text = str(latest.get("content"))
+        if latest["role"] == "user" and "ERROR_PROBE" in text:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"intentional test error"}}')
+            return
         answer = "mock:" + req["model"]
         call = None
         if latest["role"] == "user" and ("TOOL_PROBE" in text or "SLEEP_PROBE" in text):
@@ -362,6 +368,56 @@ try:
     new.worker.join(8)
     assert "PEER_ANSWER" in str(seen[-1]) and "LIVE_PEER" in str(seen[-1])
     assert "mock1" == seen[-1]["model"]
+
+    def recover(ch, payload):
+        request = type("Request", (), {"hub": hub})()
+        return server.Handler.post(request, ["api", "sessions", ch.dir.name, "fh-recover"], payload)
+
+    def stale(ch, payload):
+        try:
+            recover(ch, payload)
+        except server.ApiError:
+            pass
+        else:
+            raise AssertionError("Unexpected double submit")
+
+    assert new.send("ERROR_PROBE") == "started"
+    new.worker.join(8)
+    action = new.state()["fh_action"]
+    assert action and action["kind"] == "resume", action
+    assert recover(new, action)["result"] == "started"
+    stale(new, action)
+    new.worker.join(8)
+    assert not new.state().get("fh_action")
+    stale(new, action)
+    assert "ERROR_PROBE" in str(seen[-1]) and "Продолжи последнюю" in str(seen[-1])
+    assert new.send("SLEEP_PROBE") == "started"
+    for _ in range(100):
+        if new._turn_tools and new.agent.meta.get("status") == "running":
+            break
+        time.sleep(0.06)
+    new.interrupt()
+    new.worker.join(8)
+    assert not new.busy and not new.state().get("fh_action")
+    print("PASS error recovery only on failures; no replay after success/stop or double-click")
+    ask_peer("start-other", "alive")
+    for _ in range(70):
+        transfer = new.state().get("fh_action")
+        if transfer:
+            break
+        time.sleep(0.05)
+    assert transfer and transfer["kind"] == "transfer" and transfer["source"] == 2, transfer
+    stale(new, dict(transfer, revision="stale-request"))
+    assert recover(new, transfer)["result"] == "started"
+    ask_peer("check-stopped", "stopped")
+    new.worker.join(8)
+    assert not new.busy and not new.state().get("fh_action")
+    assert seen[-1]["model"] == "mock1" and "Продолжи последнюю" in str(seen[-1]["messages"][-2:])
+    assert "SLEEP_PROBE" in str(seen[-1])
+    stale(new, transfer)
+    print(
+        "PASS live two-process takeover: interrupted tool, verified release, continued with other model, stale request rejected"
+    )
 finally:
     peer.stdin.close()
     peer.wait(timeout=8)

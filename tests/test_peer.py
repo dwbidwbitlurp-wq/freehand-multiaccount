@@ -30,6 +30,20 @@ for line in sys.stdin:
         assert "LIVE_PEER" in str(c.agent.items)
         assert not c.elsewhere
         print("live", flush=True)
+    if line.strip() == "start-other":
+        assert c.send("SLEEP_PROBE") == "started"
+        for _ in range(100):
+            if c.agent.meta.get("status") == "running" and c._turn_tools:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("no active command")
+        print("alive", flush=True)
+    if line.strip() == "check-stopped":
+        c.worker.join(8)
+        assert not c.busy
+        assert any(ev.get("type") == "turn_end" and ev.get("status") == "interrupted" for ev in events)
+        print("stopped", flush=True)
     if line.strip() == "answer":
         assert c.send("PEER_ANSWER") == "started"
         c.worker.join(8)
