@@ -17,7 +17,11 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
   - Scale up or down anytime right inside the console manager (`+` adds 5 slots, `+N` adds `N`, `S 25` sets exact total, up to 500) with automatic pagination (`<` / `>` or arrow keys).
 - **Non-blocking 5-hour & weekly rate limits:**
   - Displays live quota remaining (`5ч` / `Нед`) and time until reset next to each account, using the same official `codex app-server` (`account/rateLimits/read`) mechanism that Microsoft Freehand uses in `freehand/limits.py`.
-  - Updates asynchronously in the background with an in-place `[обн. /]` indicator — never blanks the screen or blocks keyboard input.
+  - `fh-menu` shows cached values (`~`) and requests fresh limits every time you open it. Only while the menu is open, it checks again every 60 seconds. Press `T` to pause/resume, `R` to refresh on demand. `-NoAutoRefresh` skips the timer but still checks on open.
+  - Each meter shows **remaining** percent and a reset countdown to its right. Yellow means 25% or less, red 5% or less, gray cached. Other window lengths use their own labels instead of the two meters.
+  - At most two linked slots are checked concurrently, with no overlapping menu batches. On larger installations each periodic batch selects up to 20 of the oldest entries. Faults and service throttling trigger longer retry intervals.
+  - The manager retries a connection failure, timeout or temporary service outage once. If that still fails, the last confirmed reading (under one hour old) appears in gray with its age and reason, e.g. `~сеть 2м`. This is not a current quota. Access and login errors replace the meter instead. After a `429`, menu requests for that slot pause for five minutes, even with `R`.
+  - A plan change (such as `PLUS→FREE`) is not proof of subscription expiry. Expiry or account restrictions are shown only on explicit provider signals; sign-in, permission and network errors are separate.
   - Warns immediately (`[!] другая почта`) if a slot's rate-limit login belongs to a different email than its Freehand login.
 - **RAM-friendly by design:**
   - **Smart mode (default):** opens only the lightweight Freehand UI for already signed-in slots (skipping the heavy `chatgpt.com` tab to save ~200+ MB RAM per open account), while still opening `chatgpt.com` + `Freehand` for empty/new slots.
@@ -28,9 +32,9 @@ Run multiple independent **ChatGPT** accounts with [Microsoft Freehand](https://
 ## Console Manager Preview
 
 ```text
-  № Окно       СРВ Профиль                   Лимиты и время до сброса
-  1 открыто    ВКЛ account1@example.com      Лимиты: ожидание (R)
-  2 закрыто    ФОН account2@example.com      Лимиты: ожидание (R)
+  № Окно       СРВ Профиль                   Тариф      5 ч    Сброс    Нед.   Сброс
+  1 открыто    ВКЛ account1@example.com      PLUS        78%   2ч 15м     51%   3д 4ч
+  2 закрыто    ФОН account2@example.com      PRO         24%      36м      4%   1д 8ч
   3 закрыто    -   account3@example.com      Лимиты: не подкл. (L3)
 ```
 
@@ -108,6 +112,7 @@ If the server started before the update, you may need to restart it once. Wait f
 | `E` | Open the next **empty** slot to sign in / register a new account |
 | `A` | Load all configured slots sequentially (with a 3s pause between windows) |
 | `L` / `L1`..`LN` | Link 5h/weekly rate limits for the next signed-in slot or slot `N` (one-time 1-click OAuth in that slot's browser profile) |
+| `T` | Pause/resume the automatic one-minute refresh |
 | `R` | Refresh statuses and re-fetch live limits in the background (non-blocking) |
 | `+` / `+N` | Add 5 slots (or `N` slots, e.g. `+10`) |
 | `S N` | Set exact total slot count (e.g. `S 25`, range `1..500`) |

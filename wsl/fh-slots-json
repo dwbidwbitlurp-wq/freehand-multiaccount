@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 CACHE_TTL_S = 60.0
-RPC_TIMEOUT_S = 12.0
+RPC_TIMEOUT_S = 15.0
 MAX_WORKERS = 2
 CODEX_BIN = str(Path.home() / ".local" / "bin" / "codex")
 CONFIG_ENV = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "freehand-multi" / "config.env"
@@ -117,15 +118,197 @@ def read_cached_limits(slot_dir: Path) -> dict[str, Any]:
     if cache_file.is_file():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            if isinstance(cached, dict):
-                cached["stale"] = (time.time() - float(cached.get("checked") or 0)) >= CACHE_TTL_S
-                return cached
-        except (OSError, ValueError):
+            if isinstance(cached, dict) and isinstance(cached.get("state"), str):
+                checked = float(cached.get("checked") or 0)
+                if math.isfinite(checked) and 0 < checked <= time.time() + 10:
+                    cached["checked"] = checked
+                    cached["stale"] = cached.get("state") != "ok" or time.time() - checked >= CACHE_TTL_S
+                    return cached
+        except (OSError, ValueError, TypeError):
             pass
     return {"state": "pending", "stale": True}
 
 
-def fetch_codex_limits(slot_dir: Path, fresh: bool) -> dict[str, Any]:
+# The service does not guarantee billing dates or an account-status field. Only
+# report explicit notices; a generic 403, lack of quota or a free plan is not a ban.
+NOTICES = {
+    'account_deactivated': 'deactivated', 'account_disabled': 'deactivated',
+    'account_banned': 'banned', 'account_suspended': 'suspended',
+    'subscription_expired': 'subscription_expired', 'plan_expired': 'subscription_expired',
+}
+
+
+def as_object(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def status_name(value: Any) -> str:
+    return re.sub(r'[\s-]+', '_', str(value or '').strip().lower())
+
+
+def account_notice(data: dict) -> str:
+    status = status_name(data.get('accountStatus') or data.get('status'))
+    if status in ('suspended', 'banned', 'disabled', 'deactivated'):
+        return NOTICES['account_' + status]
+    subscription = data.get('subscriptionStatus') or as_object(data.get('subscription')).get('status')
+    if status_name(subscription) == 'expired':
+        return 'subscription_expired'
+    return NOTICES.get(status, '')
+
+
+def error_state(error: Any) -> str:
+    obj = as_object(error)
+    data = as_object(obj.get('data'))
+    values = [obj.get('code'), data.get('code'), data.get('errorCode'),
+              as_object(data.get('error')).get('code'), data.get('statusCode'), obj.get('status')]
+    codes = {status_name(x) for x in values if x is not None}
+    for key, state in NOTICES.items():
+        if key in codes:
+            return state
+    message = str(obj.get('message') or '').strip().lower()[:2000]
+    for key, state in NOTICES.items():
+        if message == key or re.search(r'"code"\s*:\s*"' + key + '"', message):
+            return state
+    if re.fullmatch(r'(?:your |this |the )?account (?:is |was |has been )?(?:temporarily )?(suspended|banned|deactivated|disabled)[.!]?', message):
+        return NOTICES['account_' + message.rstrip('.!').split()[-1]]
+    if re.fullmatch(r'(?:your |the )?(?:subscription|plan) (?:has |is )?expired[.!]?', message):
+        return 'subscription_expired'
+    if '429' in codes or re.search(r'\b429\b|too many requests', message):
+        return 'throttled'
+    if '403' in codes or re.search(r'\b403\b|forbidden|access denied', message):
+        return 'denied'
+    if codes & {'401', 'unauthorized', 'not_logged_in'} or re.search(
+            r'\b401\b|unauthorized|not (?:logged|signed) in|authentication required|please log in', message):
+        return 'signed_out'
+    return 'error'
+
+
+def summarize_limits(acct_resp: dict, lim_resp: dict) -> dict:
+    account = as_object(as_object(acct_resp.get('result')).get('account'))
+    result = as_object(lim_resp.get('result'))
+    snapshot = as_object(as_object(result.get('rateLimitsByLimitId')).get('codex')) or as_object(result.get('rateLimits'))
+    plan = status_name(snapshot.get('planType') or account.get('planType'))
+    if not re.fullmatch(r'[a-z0-9_]{1,32}', plan) or plan in ('unknown', 'none'):
+        plan = ''
+    row = {'codex_email': str(account.get('email') or ''), 'plan': plan}
+    for source in (account, snapshot):
+        notice = account_notice(source)
+        if notice:
+            return dict(row, state=notice)
+    errors = [error_state(r['error']) for r in (acct_resp, lim_resp) if r.get('error') is not None]
+    for state in ('banned', 'suspended', 'deactivated', 'subscription_expired', 'throttled', 'denied', 'signed_out'):
+        if state in errors:
+            return dict(row, state=state)
+    if 'account' in as_object(acct_resp.get('result')) and acct_resp['result']['account'] is None:
+        return dict(row, state='signed_out')
+    if errors:
+        # Only expose diagnostic categories. RPC messages may contain private data.
+        for response in (acct_resp, lim_resp):
+            error = as_object(response.get('error'))
+            code = as_object(error.get('data')).get('statusCode') or error.get('code')
+            message = str(error.get('message') or '')[:2000].lower()
+            if str(code) in ('500','502','503','504') or re.search(r'\b50[0234]\b|service unavailable|bad gateway', message):
+                return dict(row, state='error', detail='service unavailable')
+            if re.search(r'timed? ?out|deadline exceeded', message):
+                return dict(row, state='error', detail='timeout')
+            if re.search(r'error sending request|connection reset|network error|dns error|connection refused|temporarily unavailable', message):
+                return dict(row, state='error', detail='connection failed')
+        return dict(row, state='error', detail='service error')
+    windows = parse_windows(snapshot)
+    if not windows:
+        return dict(row, state='error', detail='no rate limits returned')
+    return dict(row, state='ok', windows=windows)
+
+
+def updated_cache(row: dict, before: dict, now: float) -> dict:
+    """Keep the last known plan across a temporary error, never across different identities."""
+    row = dict(row, checked=now, stale=False)
+    previous = before.get('last_plan') or before.get('plan', '')
+    old_email = str(before.get('codex_email') or '').strip().casefold()
+    new_email = str(row.get('codex_email') or '').strip().casefold()
+    if row['state'] != 'ok':
+        if old_email and (not new_email or new_email == old_email):
+            row['codex_email'] = before['codex_email']
+            row['last_plan'] = previous
+        # Keep a time-bounded last good value, separate from the failed attempt.
+        # Never reuse it for a different identity, auth problems or access denials.
+        if row['state'] == 'error' and old_email and (not new_email or old_email == new_email):
+            stamp = before.get('checked') if before.get('state') == 'ok' else before.get('last_ok')
+            if isinstance(stamp, (int, float)) and 0 <= now - stamp < 3600 and before.get('windows'):
+                row.update(last_ok=stamp, stale=True, windows=before['windows'], plan=previous)
+        return row
+    if old_email and old_email == new_email and row.get('plan') and previous:
+        if previous != row['plan']:
+            row.update(previous_plan=previous, changed_at=now)
+        elif before.get('previous_plan') and now - float(before.get('changed_at') or 0) < 86400:
+            row.update(previous_plan=before['previous_plan'], changed_at=before['changed_at'])
+    return row
+
+
+def auto_due(row: dict, now: float) -> bool:
+    # A small tolerance avoids skipping every other tick due to worker scheduling jitter.
+    state = row.get('state')
+    if state in ('unlinked', 'missing'):
+        return False
+    delay = CACHE_TTL_S - 4
+    if state in ('banned', 'suspended', 'deactivated', 'signed_out', 'denied', 'throttled', 'subscription_expired'):
+        delay = 300
+    elif state == 'error' and isinstance(row.get('failures'), int) and row['failures'] >= 2:
+        delay = 120
+    return now - float(row.get('checked') or 0) >= delay
+
+
+def menu_refresh(count: int, automatic: bool, opening: bool = False) -> int:
+    """Read only linked slot limits, not the browser profile or Freehand credentials."""
+    import fcntl
+    root = Path.home()
+    folders = {n: root / f'.freehand-{n}' for n in range(1, count+1)}
+    folders = {n: folder for n, folder in folders.items() if (folder / 'codex/auth.json').is_file()}
+    if not folders:
+        print('[]')
+        return 0
+    CONFIG_ENV.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (CONFIG_ENV.parent / 'refresh.lock').open('a') as lock:
+        # If another menu is updating, join its result instead of starting another
+        # provider batch or showing a spurious failure to the second menu.
+        joined = False
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                joined = True
+                if time.monotonic() >= deadline:
+                    return 75
+                time.sleep(0.25)
+        rows = {n: read_cached_limits(d) for n, d in folders.items()}
+        now = time.time()
+        selected = sorted(rows, key=lambda n: rows[n].get('checked') or 0)
+        selected = [n for n in selected if rows[n].get('state') != 'throttled' or auto_due(rows[n], now)]
+        if joined:
+            selected = []
+        elif automatic and not opening:
+            selected = [n for n in selected if auto_due(rows[n], now)][:20]
+        cutoff = time.monotonic() + 42
+
+        def refresh(n):
+            if time.monotonic() >= cutoff:
+                return rows[n]
+            return fetch_codex_limits(folders[n], fresh=True, automatic=automatic or opening, deadline=cutoff)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            futures = {pool.submit(refresh, n): n for n in selected}
+            for f in concurrent.futures.as_completed(futures):
+                try:
+                    rows[futures[f]] = f.result()
+                except (ValueError, OSError, TypeError, OverflowError):
+                    rows[futures[f]] = {'state': 'error', 'detail': 'read failed'}
+        print(json.dumps([{'slot': n, 'limits': row} for n, row in rows.items()]))
+    return 0
+
+
+def fetch_codex_limits(slot_dir: Path, fresh: bool, automatic: bool = False, deadline: float | None = None) -> dict[str, Any]:
     codex_dir = slot_dir / "codex"
     auth_file = codex_dir / "auth.json"
     cache_file = slot_dir / "limits-cache.json"
@@ -135,16 +318,30 @@ def fetch_codex_limits(slot_dir: Path, fresh: bool) -> dict[str, Any]:
     if not os.access(CODEX_BIN, os.X_OK):
         return {"state": "missing", "detail": "codex CLI not found"}
 
-    now = time.time()
-    if not fresh and cache_file.is_file():
-        try:
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and now - float(cached.get("checked") or 0) < CACHE_TTL_S:
-                cached["stale"] = False
-                return cached
-        except (OSError, ValueError):
-            pass
+    before = read_cached_limits(slot_dir)
+    if not fresh and (before.get('stale') is False or not auto_due(before, time.time())):
+        return before
+    result = query_codex(codex_dir, refresh_token=not automatic)
+    # Retry only temporary failures, never explicit service restrictions. Do not
+    # force a second token refresh, and stay within the menu's batch time budget.
+    if (result.get('detail') in ('timeout', 'connection failed', 'service unavailable')
+            and (deadline is None or time.monotonic() + 1 < deadline)):
+        time.sleep(0.5)
+        result = query_codex(codex_dir, refresh_token=False)
+        result['attempts'] = 2
+    if result['state'] == 'error':
+        failures = before.get('failures')
+        result['failures'] = min(10, failures + 1) if isinstance(failures, int) else 1
+    if not auth_file.is_file():
+        return {'state': 'unlinked'}
+    if not result.get('codex_email') and auth_file.stat().st_mtime > before.get('last_ok', before.get('checked', 0)):
+        before = {}  # login may have changed since the previous result
+    res = updated_cache(result, before, time.time())
+    write_private_json(cache_file, res)
+    return res
 
+
+def query_codex(codex_dir: Path, refresh_token: bool) -> dict[str, Any]:
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_dir)
     proc = None
@@ -159,7 +356,11 @@ def fetch_codex_limits(slot_dir: Path, fresh: bool) -> dict[str, Any]:
             encoding="utf-8",
             env=env,
         )
-        timer = threading.Timer(RPC_TIMEOUT_S, proc.kill)
+        timeout = threading.Event()
+        def cancel_request():
+            timeout.set()
+            proc.kill()
+        timer = threading.Timer(RPC_TIMEOUT_S, cancel_request)
         timer.start()
 
         def send(obj: dict[str, Any]) -> None:
@@ -183,16 +384,19 @@ def fetch_codex_limits(slot_dir: Path, fresh: bool) -> dict[str, Any]:
             "method": "initialize",
             "params": {"clientInfo": {"name": "freehand-multiaccount", "title": "Freehand Multi-Account", "version": "1.0.0"}},
         })
-        recv(0)
+        init = recv(0)
+        if init.get('error'):
+            return {'state':'error', 'detail':'client initialization failed'}
         send({"method": "initialized"})
-        send({"id": 1, "method": "account/read", "params": {"refreshToken": True}})
+        send({"id": 1, "method": "account/read", "params": {"refreshToken": refresh_token}})
         acct_resp = recv(1)
-        send({"id": 2, "method": "account/rateLimits/read"})
-        lim_resp = recv(2)
-    except (OSError, ValueError) as exc:
-        res = {"state": "error", "detail": str(exc)[:160], "checked": now, "stale": False}
-        write_private_json(cache_file, res)
-        return res
+        lim_resp = {}
+        if not acct_resp.get('error'):
+            send({"id": 2, "method": "account/rateLimits/read"})
+            lim_resp = recv(2)
+    except (OSError, ValueError):
+        timed_out = timer and timeout.is_set()
+        return {'state': 'error', 'detail': 'timeout' if timed_out else 'connection failed'}
     finally:
         if timer:
             timer.cancel()
@@ -203,49 +407,15 @@ def fetch_codex_limits(slot_dir: Path, fresh: bool) -> dict[str, Any]:
                 pass
             try:
                 proc.wait(timeout=3)
-            except Exception:
+            except subprocess.TimeoutExpired:
                 pass
-
-    acct_obj = (acct_resp.get("result") or {}).get("account") or {}
-    codex_email = str(acct_obj.get("email") or "")
-    if "error" in lim_resp:
-        msg = str((lim_resp.get("error") or {}).get("message") or "")
-        lo = msg.lower()
-        st = "signed_out" if any(k in lo for k in ("401", "unauthorized", "not logged in", "auth")) else "error"
-        res = {
-            "state": st,
-            "codex_email": codex_email,
-            "detail": msg.splitlines()[0][:160] if msg else "",
-            "checked": now,
-            "stale": False,
-        }
-        write_private_json(cache_file, res)
-        return res
-
-    result = lim_resp.get("result") or {}
-    snapshot = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits") or {}
-    windows = parse_windows(snapshot)
-    plan = str(snapshot.get("planType") or acct_obj.get("planType") or "")
-    if not windows:
-        res = {
-            "state": "error",
-            "codex_email": codex_email,
-            "plan": plan,
-            "detail": "no rate limits returned",
-            "checked": now,
-            "stale": False,
-        }
-    else:
-        res = {
-            "state": "ok",
-            "codex_email": codex_email,
-            "plan": plan,
-            "windows": windows,
-            "checked": now,
-            "stale": False,
-        }
-    write_private_json(cache_file, res)
-    return res
+            for stream in (proc.stdin, proc.stdout):
+                if stream:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+    return summarize_limits(acct_resp, lim_resp)
 
 
 def scan_running_web() -> dict[str, int]:
@@ -272,6 +442,8 @@ def scan_running_web() -> dict[str, int]:
 
 def main() -> int:
     req_count, fresh, no_limits, cache_only = parse_args(sys.argv[1:])
+    if '--menu' in sys.argv:
+        return menu_refresh(req_count or read_default_slot_count(), '--auto' in sys.argv, '--opening' in sys.argv)
     home = Path.home()
     running = scan_running_web()
 

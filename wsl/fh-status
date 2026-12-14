@@ -60,7 +60,10 @@ def main() -> int:
                     parts.append(f"{lbl}: {int(round(rem))}% left ({rst})")
             lim_str = " | ".join(parts)
             if lim.get("plan"):
-                lim_str = f"[{lim['plan']}] " + lim_str
+                plan = lim['plan']
+                if lim.get('previous_plan'):
+                    plan = f"{lim['previous_plan']} -> {plan}"
+                lim_str = f"[{plan}] " + lim_str
             ce = (lim.get("codex_email") or "").strip().lower()
             fe = (s.get("email") or "").strip().lower()
             if ce and fe and ce != fe:
@@ -71,6 +74,12 @@ def main() -> int:
             lim_str = f"Limits: re-login required (fh-slot {i} limits)"
         elif st == "pending":
             lim_str = "Limits: pending (--fresh)"
+        elif st in ("suspended", "deactivated", "banned", "denied", "throttled", "subscription_expired"):
+            lim_str = "Limits: " + {
+                "suspended": "account suspended", "banned": "account banned",
+                "deactivated": "account deactivated", "subscription_expired": "subscription expired",
+                "denied": "access denied", "throttled": "too many requests",
+            }[st]
         elif st == "error":
             lim_str = f"Limits: error ({lim.get('detail') or '?'})"
         else:

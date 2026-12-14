@@ -6,7 +6,8 @@
     [switch]$LoadConfigured,
     [switch]$BrowserOnly,
     [switch]$ListOnly,
-    [switch]$Fresh
+    [switch]$Fresh,
+    [switch]$NoAutoRefresh
 )
 
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -158,6 +159,16 @@ function Format-LimitsSummary {
     if (-not $lim) { return @{ Text = ""; Color = "DarkGray" } }
     $state = [string]$lim.state
 
+    switch ($state) {
+        'banned'               { return @{Text='Блокировка аккаунта · ответ сервиса'; Color='Red'} }
+        'suspended'            { return @{Text='Действие аккаунта приостановлено'; Color='Red'} }
+        'deactivated'          { return @{Text='Аккаунт деактивирован'; Color='Red'} }
+        'subscription_expired' { return @{Text='Срок подписки истёк'; Color='Yellow'} }
+        'denied'               { return @{Text='Нет доступа к лимитам · причина не указана'; Color='Yellow'} }
+        'throttled'            { return @{Text='Слишком много запросов · пауза 5 мин'; Color='Yellow'} }
+        'missing'              { return @{Text='Не установлен Codex CLI'; Color='Yellow'} }
+    }
+
     if ($state -eq "pending") {
         if ($IsRefreshing) {
             return @{ Text = "Лимиты: [обн. $Spinner]"; Color = "DarkCyan" }
@@ -205,12 +216,15 @@ function Format-LimitsSummary {
     }
 
     if ($state -eq "error") {
-        if ($IsRefreshing) {
-            return @{ Text = "Лимиты: [обн. $Spinner]"; Color = "DarkCyan" }
+        $det = switch ([string]$lim.detail) {
+            'connection failed' { 'нет связи с сервисом' }
+            'timeout' { 'превышено время ожидания' }
+            'service unavailable' { 'сервис не отвечает' }
+            'client initialization failed' { 'ошибка запуска Codex CLI' }
+            'no rate limits returned' { 'сервис не вернул данные' }
+            default { 'временно недоступны' }
         }
-        $det = [string]$lim.detail
-        if ($det.Length -gt 40) { $det = $det.Substring(0, 40) + "..." }
-        return @{ Text = "Лимиты: ошибка ($det)"; Color = "Red" }
+        return @{ Text = "Лимиты: $det · R — повторить"; Color = 'Yellow' }
     }
 
     return @{ Text = ""; Color = "DarkGray" }
@@ -400,16 +414,69 @@ function Get-SlotsState {
 }
 
 function Start-BackgroundLimitsRefresh {
-    param([int]$Count)
+    param([int]$Count, [switch]$Automatic, [switch]$Opening)
+    $extra = if ($Opening) { ' --opening' } elseif ($Automatic) { ' --auto' } else { '' }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = "wsl.exe"
-    $psi.Arguments = "-d $WslDistro -- sh -c `"exec `$HOME/.local/bin/fh-refresh-limits --count $Count`""
+    $psi.FileName = 'wsl.exe'
+    # Older wsl.exe versions treat unnecessary quotes around Ubuntu as literal characters.
+    $name = if ($WslDistro -match '\s') { '"' + $WslDistro + '"' } else { $WslDistro }
+    $psi.Arguments = "-d $name -- sh -c `"exec `$HOME/.local/bin/fh-refresh-limits --menu --count $Count$extra`""
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
-    [void]$p.Start()
-    return $p
+    $script:NextLimitsAt = [datetime]::UtcNow.AddSeconds(60)
+    $script:RefreshDeadline = [datetime]::UtcNow.AddSeconds(75)
+    try {
+        [void]$p.Start()
+        # Drain the pipe asynchronously even for 500 slots. No WSL cache reads on the UI timer.
+        $script:LimitsOutput = $p.StandardOutput.ReadToEndAsync()
+        return $p
+    } catch {
+        $p.Dispose()
+        $script:LimitsWarning = 'Не удалось запустить проверку лимитов'
+        return $null
+    }
+}
+
+function Test-LimitsDue {
+    param($AllSlots, $Process, [datetime]$Now)
+    if (-not $script:AutoLimits -or $null -ne $Process -or $Now -lt $script:NextLimitsAt) { return $false }
+    return (Has-LinkedLimits $AllSlots)
+}
+
+function Receive-BackgroundLimits {
+    param($AllSlots, [int]$ExitCode, $OutputTask)
+    if ($ExitCode -eq 75) {
+        $script:NextLimitsAt = [datetime]::UtcNow.AddSeconds(8)
+        $script:LimitsWarning = 'Лимиты обновляет другое окно'
+        return
+    }
+    try {
+        $failure = "WSL: код $ExitCode"
+        if ($ExitCode -ne 0 -or $null -eq $OutputTask) { throw 'refresh failed' }
+        $failure = 'Неполный ответ WSL'
+        # Some versions of WSL print a startup warning before the worker's one-line JSON.
+        $text = ($OutputTask.GetAwaiter().GetResult().Trim() -split "`n")[-1].Trim()
+        if (-not $text.StartsWith('[')) { throw 'invalid result' }
+        $rows = $text | ConvertFrom-Json -ErrorAction Stop
+        $updates = @{}
+        foreach ($row in $rows) {
+            if ($null -eq $row.limits -or -not $row.limits.state) { throw 'invalid row' }
+            $updates[[int]$row.slot] = $row.limits
+        }
+        foreach ($s in $AllSlots) {
+            if ($updates.ContainsKey([int]$s.Slot)) { $s.Limits = $updates[[int]$s.Slot] }
+            elseif ($s.Limits.state -ne 'missing') { $s.Limits = [pscustomobject]@{ state='unlinked' } }
+        }
+        $script:LimitsWarning = ''
+        $script:InitialCache = $false
+        $script:FailedSlots = @($AllSlots | Where-Object { $_.Limits.state -eq 'error' }).Count
+    } catch {
+        $script:LimitsWarning = "$failure · показан кэш"
+    }
 }
 
 function Stop-BackgroundProcess {
@@ -428,16 +495,6 @@ function Has-LinkedLimits {
     param($Slots)
     foreach ($s in $Slots) {
         if ($s.Limits -and ($s.Limits.state -notin @("unlinked", "missing", ""))) {
-            return $true
-        }
-    }
-    return $false
-}
-
-function Needs-AutoRefresh {
-    param($Slots)
-    foreach ($s in $Slots) {
-        if ($s.Limits -and ($s.Limits.state -eq "pending" -or $s.Limits.stale -eq $true)) {
             return $true
         }
     }
@@ -537,14 +594,114 @@ function Write-SafeLine {
 
 function Get-SlotAccountWidth {
     param([int]$MaxWidth)
-    # Номер, окно и сервер занимают 19 знаков. Остаток отдаём лимитам.
-    return [Math]::Max(16, [Math]::Min(34, $MaxWidth - 68))
+    # Preserve both reset timers even at the classic 80-column console width.
+    return [Math]::Max(12, [Math]::Min(34, $MaxWidth - 68))
+}
+
+function Get-LimitLayout {
+    param([int]$Width)
+    $plan = if ($Width -ge 56) { 13 } else { 10 }
+    $column = [int][Math]::Floor(($Width - $plan - 2) / 2.0)
+    $meter = [Math]::Max(5, $column - 8)
+    return @{Plan=$plan; Column=$column; Meter=$meter; Tail=$Width-$plan-2*$column-2}
 }
 
 function Write-SlotHeader {
     param([int]$MaxWidth)
     $account = 'Профиль'.PadRight((Get-SlotAccountWidth $MaxWidth))
-    Write-SafeLine "  № Окно       СРВ $account Лимиты и время до сброса" $MaxWidth Cyan
+    $left = "  № Окно       СРВ $account "
+    $right = $MaxWidth - $left.Length
+    $label = 'Лимиты и сброс'
+    if ($right -ge 38) {
+        $layout = Get-LimitLayout $right
+        $name = if ($layout.Meter -ge 12) { '5ч · остаток','7д · остаток' } else { '5 ч','Нед.' }
+        $label = 'Тариф'.PadRight($layout.Plan) + $name[0].PadRight($layout.Meter) + '   Сброс  ' + $name[1].PadRight($layout.Meter) + '   Сброс'
+    }
+    Write-SafeLine ($left + $label) $MaxWidth Cyan
+}
+
+function Write-QuotaMeter {
+    param($Window, [int]$Width, [bool]$Stale)
+    if ($null -eq $Window -or $null -eq $Window.remaining_percent) {
+        Write-Host ('—'.PadLeft([int][math]::Ceiling($Width / 2.0)).PadRight($Width + 8)) -NoNewline -ForegroundColor DarkGray
+        return
+    }
+    $remaining = [math]::Min(100.0, [math]::Max(0.0, [double]$Window.remaining_percent))
+    $percent = if ($remaining -gt 0 -and $remaining -lt 1) { '<1%' }
+               elseif ($remaining -gt 99 -and $remaining -lt 100) { '>99%' }
+               else { [string][int][math]::Round($remaining, [MidpointRounding]::AwayFromZero) + '%' }
+    $label = $percent.PadLeft([int][Math]::Floor(($Width + $percent.Length) / 2.0)).PadRight($Width)
+    $fill = [int][Math]::Round($remaining * $Width / 100.0)
+    if ($remaining -gt 0 -and $remaining -lt 100) { $fill = [Math]::Max(1, [Math]::Min($Width - 1, $fill)) }
+    $color = if ($Stale) { 'Gray' } elseif ($remaining -le 5) { 'Red' } elseif ($remaining -le 25) { 'Yellow' } else { 'Green' }
+    if ($fill -gt 0) {
+        Write-Host $label.Substring(0,$fill) -NoNewline -ForegroundColor Black -BackgroundColor $color
+    }
+    if ($fill -lt $Width) {
+        $ink = if ($remaining -eq 0 -and -not $Stale) { 'Red' } else { 'White' }
+        Write-Host $label.Substring($fill) -NoNewline -ForegroundColor $ink -BackgroundColor DarkGray
+    }
+    $reset = Format-ResetLeft $Window.resets_at
+    if ($reset.Length -gt 7) { $reset = $reset.Substring(0,7) }
+    Write-Host $reset.PadLeft(8) -NoNewline -ForegroundColor $(if ($Stale) { 'DarkGray' } else { 'Gray' })
+}
+
+function Write-QuotaColumns {
+    param($SlotObj, [int]$Width, [bool]$IsRefreshing, [string]$Spinner)
+    $lim = $SlotObj.Limits
+    $cachedError = $lim.state -eq 'error' -and $lim.last_ok -and $lim.windows
+    if ($cachedError) {
+        $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$lim.last_ok
+        $cachedError = $age -ge 0 -and $age -lt 3600
+    }
+    if ($lim.state -eq 'ok' -or $cachedError) {
+        $other = ([string]$lim.codex_email).Trim()
+        $email = ([string]$SlotObj.Email).Trim()
+        if ($other -and $email -and $other -ne $email) {
+            Write-SafeLine "[!] другая почта в лимитах · проверьте L$($SlotObj.Slot)" $Width Red
+            return
+        }
+        $five = $null; $week = $null; $unusual = $false
+        foreach ($w in @($lim.windows)) {
+            if ($w.minutes -eq 300 -and $null -eq $five) { $five = $w }
+            elseif ($w.minutes -eq 10080 -and $null -eq $week) { $week = $w }
+            else { $unusual = $true }
+        }
+        if ($Width -ge 38 -and -not $unusual -and ($five -or $week)) {
+            $layout = Get-LimitLayout $Width
+            $plan = ([string]$lim.plan -replace '[^a-zA-Z0-9_-]', '').ToUpperInvariant()
+            if (-not $plan) { $plan = '—' }
+            $old = ([string]$lim.previous_plan -replace '[^a-zA-Z0-9_-]', '').ToUpperInvariant()
+            $stale = [bool]$lim.stale
+            if ($lim.checked) { $stale = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$lim.checked) -ge 120 }
+            if ($script:InitialCache -or $script:LimitsWarning -or $cachedError) { $stale = $true }
+            $planColor = if ($old -or $stale) { 'Yellow' } else { 'Cyan' }
+            if ($old -and $old -ne $plan) {
+                if (($old.Length + $plan.Length + 1) -lt $layout.Plan) { $plan = "$old→$plan" }
+                else { $plan = "!$plan" }
+            }
+            if ($cachedError) {
+                $reason = switch ($lim.detail) {
+                    'timeout' { 'тайм' }
+                    'connection failed' { 'сеть' }
+                    'service unavailable' { 'серв' }
+                    'no rate limits returned' { 'пуст' }
+                    default { 'сбой' }
+                }
+                $minutes = [int][Math]::Floor($age / 60)
+                $plan = if ($minutes -lt 1) { "~$reason <1м" } else { "~$reason ${minutes}м" }
+            } elseif ($stale) { $plan = '~' + $plan }
+            if ($plan.Length -ge $layout.Plan) { $plan = $plan.Substring(0, $layout.Plan - 2) + '…' }
+            Write-Host $plan.PadRight($layout.Plan) -NoNewline -ForegroundColor $planColor
+            Write-QuotaMeter $five $layout.Meter $stale
+            Write-Host '  ' -NoNewline
+            Write-QuotaMeter $week $layout.Meter $stale
+            Write-Host (' ' * $layout.Tail)
+            return
+        }
+    }
+    $limits = Format-LimitsSummary -SlotObj $SlotObj -IsRefreshing:$IsRefreshing -Spinner $Spinner
+    Write-SafeLine ($limits.Text -replace '\p{Cc}', ' ') $Width $limits.Color
 }
 
 function Write-SlotLine {
@@ -575,7 +732,6 @@ function Write-SlotLine {
     if ($account.Length -gt $width) {
         $account = $account.Substring(0, $width - 7) + '…' + $account.Substring($account.Length - 6)
     }
-    $limits = Format-LimitsSummary -SlotObj $SlotObj -IsRefreshing:$IsRefreshing -Spinner $Spinner
     $prefix = '{0,3} ' -f $SlotObj.Slot
     $window = $window.PadRight(11)
     $server = $server.PadRight(4)
@@ -589,7 +745,7 @@ function Write-SlotLine {
     Write-Host $window -NoNewline -ForegroundColor $color
     Write-Host $server -NoNewline -ForegroundColor $serverColor
     Write-Host $account -NoNewline -ForegroundColor $accountColor
-    Write-SafeLine ($limits.Text -replace '\p{Cc}', ' ') ($MaxWidth - $left.Length) $limits.Color
+    Write-QuotaColumns $SlotObj ($MaxWidth - $left.Length) $IsRefreshing $Spinner
 }
 
 
@@ -654,6 +810,10 @@ if ($ListOnly) {
 }
 
 $mode = $initialMode
+$script:AutoLimits = -not $NoAutoRefresh
+$script:NextLimitsAt = [datetime]::UtcNow.AddSeconds(60)
+$script:LimitsOutput = $null
+$script:LimitsWarning = ''
 $refreshProc = $null
 $statusNote = ""
 $spinnerFrames = @("|", "/", "-", "\")
@@ -665,15 +825,14 @@ try {
     if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { $interactiveTty = $false }
 } catch { $interactiveTty = $false }
 
-$slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-$lastUpdated = (Get-Date).ToString("HH:mm:ss")
-$freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
-
-if ($Fresh -or (Needs-AutoRefresh $slots)) {
-    if (Has-LinkedLimits $slots) {
-        $refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount
-    }
+$slots = @(Get-SlotsState -Count $script:SlotCount -CacheOnly)
+$lastUpdated = (Get-Date).ToString('HH:mm:ss')
+$script:InitialCache = $true
+if (($interactiveTty -or $Fresh) -and (Has-LinkedLimits $slots)) {
+    # Never wait for cache expiry on a new interactive launch, even with the periodic timer paused.
+    $refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount -Opening:(-not $Fresh)
 }
+$freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
 
 $script:RowMeta = 4
 $script:RowSlotsStart = 4
@@ -697,9 +856,16 @@ function Get-PageSlice {
 
 function Render-MetaLine {
     param([bool]$IsRefreshing, [string]$Spinner, [int]$MaxWidth, [int]$Page, [int]$TotalPages)
-    $sync = if ($IsRefreshing) { "Обновление [$Spinner]" } else { "Обновлено $lastUpdated" }
-    $color = if ($IsRefreshing) { 'Cyan' } else { 'Gray' }
-    $line = " Слотов: $script:SlotCount  |  Стр. $($Page + 1)/$TotalPages  |  Свободно: $freeRam ГБ  |  $sync"
+    $sync = if ($IsRefreshing -and $script:InitialCache) { "Кэш · запрашиваю лимиты [$Spinner]" }
+            elseif ($IsRefreshing) { "Проверка [$Spinner]" }
+            elseif ($script:InitialCache) { 'Нет подключённых лимитов' }
+            elseif ($script:FailedSlots) { "Сбоев: $script:FailedSlots · ~ кэш · $lastUpdated" }
+            else { "Проверено $lastUpdated" }
+    $timer = if ($script:AutoLimits) { 'Авто 60с' } else { 'Авто выкл' }
+    $color = if ($IsRefreshing) { 'Cyan' } elseif ($script:LimitsWarning -or $script:FailedSlots) { 'Yellow' } else { 'Gray' }
+    if ($script:LimitsWarning -and -not $IsRefreshing) { $sync = $script:LimitsWarning }
+    $line = " Слотов: $script:SlotCount  |  Стр. $($Page+1)/$TotalPages  |  $timer  |  $sync"
+    if ($line.Length + 19 -le $MaxWidth) { $line += "  |  RAM: $freeRam ГБ" }
     Write-SafeLine $line $MaxWidth $color
 }
 
@@ -748,7 +914,7 @@ function Render-FullScreen {
     $script:RowSlotsStart = 4
     $script:RowNote = $script:RowSlotsStart + $pageSize + 7
     $script:RowPrompt = $script:RowNote + 1
-    Write-SafeLine " Freehand  |  Режим: $label" $maxW White
+    Write-SafeLine " Freehand   /   $label   ·   Лимиты: остаток % и сброс" $maxW White
     Render-MetaLine $IsRefreshing $Spinner $maxW $Page $totalPages
     Write-SafeLine '' $maxW
     Write-SlotHeader $maxW
@@ -760,12 +926,12 @@ function Render-FullScreen {
         }
     }
     Write-SafeLine ('-' * $maxW) $maxW DarkGray
-    Write-SafeLine " [1..$script:SlotCount] Открыть слот     [N/Enter] Следующий настроенный    [E] Пустой" $maxW
-    Write-SafeLine ' [A] Все настроенные       [M] Сменить режим                [R] Обновить' $maxW
-    Write-SafeLine ' [L/L3] Подключить лимиты  [X] Стоп всех серверов           [X3] Стоп №3' $maxW
-    Write-SafeLine ' [+/+3] Добавить 5 или 3   [S 25] Задать число слотов       [Esc] Стереть' $maxW
-    Write-SafeLine ' [← →] или [< >] Страницы  [Q] Выйти, оставив окна открытыми' $maxW Cyan
-    Write-SafeLine ' ФОН = окно закрыто, сервер работает. Введите номер, чтобы вернуться.' $maxW DarkGray
+    Write-SafeLine " [1..$script:SlotCount] Открыть     [N/Enter] Следующий    [E] Пустой    [A] Все" $maxW White
+    Write-SafeLine ' [R] Лимиты сейчас   [T] Авто вкл/выкл      [L3] Подключить лимиты №3' $maxW Cyan
+    Write-SafeLine ' [M] Режим           [+5] Добавить слоты    [S 25] Всего слотов' $maxW
+    Write-SafeLine ' [← →] Страницы      [X3] Стоп №3           [X] Стоп всех серверов' $maxW
+    Write-SafeLine ' [Esc] Стереть       [Q] Выход из меню без остановки серверов' $maxW
+    Write-SafeLine ' ФОН — окно закрыто, сервер работает.   ~ кэш    ! смена тарифа' $maxW DarkGray
     Render-NoteLine $Note $maxW
     Render-PromptLine $InputBuf $maxW
 }
@@ -809,7 +975,6 @@ try {
     Render-FullScreen -AllSlots $slots -Mode $mode -IsRefreshing:$isRef -Spinner $spinnerFrames[0] -Note $statusNote -InputBuf "" -Page $pageIdx
 
     $inputBuf = ""
-    $lastPollCache = [DateTime]::UtcNow
     $lastSpinTick = [DateTime]::UtcNow
     $lastWindowCheck = [DateTime]::MinValue
 
@@ -819,36 +984,41 @@ try {
         if ($interactiveTty) {
             while ($null -eq $choice) {
                 $nowUtc = [DateTime]::UtcNow
-                $wasRefreshing = ($null -ne $refreshProc)
-                $stillRefreshing = $false
-                $justFinished = $false
-
-                if ($wasRefreshing) {
-                    if ($refreshProc.HasExited) {
-                        Stop-BackgroundProcess $refreshProc
-                        $refreshProc = $null
-                        $justFinished = $true
-                    } else {
-                        $stillRefreshing = $true
+                if ($nowUtc -ge $script:NextLimitsAt -and $null -eq $refreshProc -and $script:AutoLimits) {
+                    $due = Test-LimitsDue $slots $refreshProc $nowUtc
+                    $script:NextLimitsAt = $nowUtc.AddSeconds(60)
+                    if ($due) {
+                        $refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount -Automatic
                     }
                 }
-
-                if ($justFinished) {
-                    $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-                    $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
-                    $lastUpdated = (Get-Date).ToString("HH:mm:ss")
-                    Update-InPlace -AllSlots $slots -IsRefreshing:$false -Spinner "|" -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
-                    $lastPollCache = $nowUtc
-                } elseif ($stillRefreshing) {
-                    if (($nowUtc - $lastPollCache).TotalMilliseconds -ge 1200) {
-                        $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
-                        $lastPollCache = $nowUtc
-                    }
-                    if (($nowUtc - $lastSpinTick).TotalMilliseconds -ge 200) {
-                        $spinIdx = ($spinIdx + 1) % $spinnerFrames.Count
-                        Update-InPlace -AllSlots $slots -IsRefreshing:$true -Spinner $spinnerFrames[$spinIdx] -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
-                        $lastSpinTick = $nowUtc
-                    }
+                $stillRefreshing = $null -ne $refreshProc
+                if ($stillRefreshing -and $nowUtc -gt $script:RefreshDeadline) {
+                    Stop-BackgroundProcess $refreshProc
+                    $refreshProc = $null
+                    $script:LimitsOutput = $null
+                    $script:LimitsWarning = 'Проверка затянулась · показан кэш'
+                    $script:NextLimitsAt = $nowUtc.AddSeconds(60)
+                    $stillRefreshing = $false
+                    Update-InPlace -AllSlots $slots -IsRefreshing:$false -Spinner '|' -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
+                } elseif ($stillRefreshing -and $refreshProc.HasExited -and $script:LimitsOutput.IsCompleted) {
+                    Receive-BackgroundLimits $slots $refreshProc.ExitCode $script:LimitsOutput
+                    Stop-BackgroundProcess $refreshProc
+                    $refreshProc = $null
+                    $script:LimitsOutput = $null
+                    $stillRefreshing = $false
+                    if ($statusNote -eq 'Проверка лимитов в фоне...') { $statusNote = '' }
+                    if (-not $script:LimitsWarning) { $lastUpdated = (Get-Date).ToString('HH:mm:ss') }
+                    if ($nowUtc -ge $script:NextLimitsAt) { $script:NextLimitsAt = $nowUtc.AddSeconds(60) }
+                    Update-InPlace -AllSlots $slots -IsRefreshing:$false -Spinner '|' -Note $statusNote -InputBuf $inputBuf -Page $pageIdx
+                } elseif ($stillRefreshing -and ($nowUtc - $lastSpinTick).TotalMilliseconds -ge 500) {
+                    # Only animate one status line. Leave the existing meters and typed text alone.
+                    $spinIdx = ($spinIdx + 1) % $spinnerFrames.Count
+                    try {
+                        [Console]::SetCursorPosition(0, $script:RowMeta)
+                        Render-MetaLine $true $spinnerFrames[$spinIdx] (Get-SafeWidth) $pageIdx (Get-PageCount $slots.Count $pageSize)
+                        Update-PromptInput $inputBuf
+                    } catch { $script:LastWidth = -1 }
+                    $lastSpinTick = $nowUtc
                 }
 
                 # Window checks are native to Windows. Only recheck the WSL cache while
@@ -1072,16 +1242,23 @@ try {
                     $statusNote = "Сервер Freehand слота #$n остановлен."
                 }
             }
+            '^T$' {
+                $script:AutoLimits = -not $script:AutoLimits
+                if ($script:AutoLimits) {
+                    $script:NextLimitsAt = [datetime]::UtcNow
+                    $statusNote = 'Автопроверка лимитов включена · раз в 60 секунд.'
+                } else {
+                    $statusNote = 'Автопроверка на паузе. R — проверить сейчас, T — продолжить.'
+                }
+            }
             '^R$' {
                 $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly
                 $freeRam = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 2)
-                $lastUpdated = (Get-Date).ToString("HH:mm:ss")
                 if (Has-LinkedLimits $slots) {
-                    if ($null -eq $refreshProc -or $refreshProc.HasExited) {
-                        Stop-BackgroundProcess $refreshProc
+                    if ($null -eq $refreshProc) {
                         $refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount
                     }
-                    $statusNote = "Статусы обновлены; лимиты подгружаются в фоне..."
+                    $statusNote = 'Проверка лимитов в фоне...'
                 } else {
                     $statusNote = "Статусы обновлены (лимиты не подключены — нажмите L)."
                 }

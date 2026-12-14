@@ -13,6 +13,7 @@ From the repository root in WSL:
 
 ```sh
 sh tests/test_wsl_scripts.sh
+python3 tests/test_limits.py
 python3 tests/test_reopen.py
 python3 tests/test_agents.py
 "$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python" -B tests/test_browser.py

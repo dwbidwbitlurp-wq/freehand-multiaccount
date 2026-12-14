@@ -6,15 +6,16 @@ $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[r
 foreach ($fn in $ast.EndBlock.Statements) {
     if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $fn.Name -in 'Format-WindowLabel','Format-ResetLeft','Format-LimitsSummary','Write-SafeLine','Get-PageCount','Get-PageSlice',
-            'Write-SlotLine','Write-SlotHeader','Get-SlotAccountWidth','Render-MetaLine','Render-FullScreen','Render-NoteLine',
-            'Render-PromptLine','Get-ProfileWindows','Update-ServerStartup','Update-ProfileWindows','Test-SlotAvailable','Open-Slot') {
+            'Write-SlotLine','Write-SlotHeader','Get-SlotAccountWidth','Get-LimitLayout','Write-QuotaMeter','Write-QuotaColumns','Render-MetaLine','Render-FullScreen','Render-NoteLine',
+            'Render-PromptLine','Get-ProfileWindows','Update-ServerStartup','Update-ProfileWindows','Test-SlotAvailable','Open-Slot','Test-LimitsDue','Has-LinkedLimits','Receive-BackgroundLimits') {
         . ([scriptblock]::Create($fn.Extent.Text.Replace('[Console]::SetCursorPosition(', '$script:cursor = @(')))
     }
 }
 function Clear-Host { $script:screen = '' }
 function Get-SafeWidth { $script:w }
 function Write-Host {
-    param([string]$Object,[switch]$NoNewline,[ConsoleColor]$ForegroundColor)
+    param([string]$Object,[switch]$NoNewline,[ConsoleColor]$ForegroundColor,[ConsoleColor]$BackgroundColor)
+    if ($PSBoundParameters.ContainsKey('BackgroundColor')) { $script:paints += @(@{Color=[string]$BackgroundColor; Text=$Object}) }
     $script:screen += $Object
     if (!$NoNewline) { $script:screen += "`n" }
 }
@@ -35,7 +36,7 @@ foreach ($script:w in 79..124) {
     $states = 'открыто +ВКЛ','закрыто +-','закрыто +ФОН','запуск +-','неизвестно +ВКЛ'
     for ($i=0;$i -lt 5;$i++) { Check ($lines[$RowSlotsStart+$i] -match $states[$i]) $states[$i] }
     $summary = Format-LimitsSummary $slots[0]
-    Check ($lines[4].IndexOf($summary.Text) -eq $lines[3].IndexOf('Лимиты')) 'Колонка лимитов'
+    Check ($lines[4].IndexOf($summary.Text) -eq $lines[3].IndexOf('Тариф')) 'Колонка лимитов'
     Render-FullScreen $slots browser $true '/' '' '' 100
     $lines = $screen.Split("`n")
     Check ($lines[1].Contains('11/11') -and $lines[4].StartsWith('101 ') -and $lines[4].Contains('[обн. /]')) 'Последняя страница'
@@ -70,3 +71,59 @@ Check ($script:StartingServers.Count -eq 1 -and $script:RecheckServersAt -eq $no
 Update-ServerStartup $slots $now.AddSeconds(18)
 Check ($script:StartingServers.Count -eq 0 -and $script:RecheckServersAt -eq [datetime]::MaxValue) 'Таймаут запуска'
 'OK: bounded refresh for slow server launch'
+
+$script:LimitsWarning = ''; $script:InitialCache = $false
+$lim = [pscustomobject]@{ state='ok'; plan='plus'; checked=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); windows=@(
+    [pscustomobject]@{minutes=10080; remaining_percent=4; resets_at=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+350000},
+    [pscustomobject]@{minutes=300; remaining_percent=75; resets_at=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+7500}
+)}
+$slots[0].Limits = $lim
+foreach ($script:w in 79..124) {
+    $script:paints = @(); $script:screen = ''
+    Write-SlotHeader $w
+    Write-SlotLine $slots[0] $false '/' $w
+    $lines=$screen.Split("`n")
+    Check ($lines[0].Length -eq $w -and $lines[1].Length -eq $w) 'Two meters fit row'
+    Check ($lines[1] -match 'PLUS +75% +2ч [45]м +4% +4д 1ч') 'Column order and reset timers'
+    Check ($paints.Count -eq 4 -and $paints[0].Color -eq 'Green' -and $paints[2].Color -eq 'Red') 'Background colors'
+    Check ($lines[0].IndexOf('Тариф') -eq $lines[1].IndexOf('PLUS')) 'Alignment of plan'
+}
+foreach ($rem in 0,0.1,5,6,25,26,50,99.9,100) {
+    $script:paints=@(); $script:screen=''
+    Write-QuotaMeter @{remaining_percent=$rem} 14 $false
+    $label = (($paints | ForEach-Object {$_.Text}) -join '')
+    Check ($label.Length -eq 14 -and $label.Contains('%')) 'Percentage on meter'
+    Check ([math]::Abs($label.IndexOf($label.Trim())-(14-$label.Trim().Length)/2) -le 0.5) 'Label centered'
+    if ($rem -gt 5 -and $rem -le 25) { Check ($paints[0].Color -eq 'Yellow') 'Low balance' }
+    if ($rem -eq 0) { Check ($paints.Count -eq 1 -and $label.Trim() -eq '0%') 'Empty' }
+}
+$script:screen='';$script:paints=@();$script:InitialCache=$true
+Write-QuotaColumns $slots[0] 60 $true '|'
+Check ($screen.Contains('~PLUS') -and $paints[0].Color -eq 'Gray') 'Cache is visible until live result'
+$script:AutoLimits=$true; $script:NextLimitsAt=$now.AddSeconds(60)
+Check (!(Test-LimitsDue $slots $null $now)) 'Not before deadline'
+Check (Test-LimitsDue $slots $null $now.AddSeconds(60)) 'Minute reached'
+Check (!(Test-LimitsDue $slots 1 $now.AddSeconds(63))) 'No duplicate worker'
+$script:AutoLimits=$false
+Check (!(Test-LimitsDue $slots $null $now.AddSeconds(120))) 'Pause'
+$reply = New-Object System.Threading.Tasks.TaskCompletionSource[string]
+$reply.SetResult('[{"slot":1,"limits":{"state":"denied"}}]')
+Receive-BackgroundLimits $slots 0 $reply.Task
+Check ($slots[0].Limits.state -eq 'denied' -and !$script:LimitsWarning -and !$script:InitialCache) 'Receive asynchronous response'
+Receive-BackgroundLimits $slots 1 $null
+Check ($slots[0].Limits.state -eq 'denied' -and $script:LimitsWarning) 'Retain data on transport failure'
+'OK: meters, countdown labels, pause, async response, failure and cache fallback'
+
+$script:LimitsWarning = ''; $script:InitialCache = $false; $script:paints = @(); $script:screen = ''
+$slotError = [pscustomobject]@{Email=''; Slot=9; Limits=@{state='error'; detail='connection failed';
+    last_ok=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-130; windows=$lim.windows}}
+Write-QuotaColumns $slotError 48 $false '|'
+Check ($screen -match '~сеть 2м +75%.*4%' -and $paints[0].Color -eq 'Gray') 'Recent quota labeled stale on transport error'
+$script:screen = ''; $slotError.Limits.last_ok -= 3600
+Write-QuotaColumns $slotError 48 $false '|'
+Check ($screen -notmatch '%' -and $screen -match 'нет связи') 'Never show expired cache'
+$reply = New-Object System.Threading.Tasks.TaskCompletionSource[string]
+$reply.SetResult("startup notice`r`n" + '[{"slot":1,"limits":{"state":"throttled"}}]')
+Receive-BackgroundLimits $slots 0 $reply.Task
+Check ($slots[0].Limits.state -eq 'throttled' -and !$script:LimitsWarning) 'Skip WSL startup banner'
+'OK: stale meter fallback, expiry and WSL output handling'
