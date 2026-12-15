@@ -112,7 +112,15 @@ with (
     page, mime = server.STATIC["/app.js"]
     page += r"""
 window.addEventListener('load',async()=>{
- let step=0;
+ let step=0, realState;
+ const originalFetch=window.fetch;
+ let failNext=false;
+ window.fetch=(url,...args)=>{
+   if(failNext && String(url).includes('/api/fh-agents')){
+     failNext=false;return Promise.reject(new Error('Simulated temporary error'));
+   }
+   return originalFetch(url,...args);
+ };
  function pointer(b,kind,to=null){b.dispatchEvent(new PointerEvent(kind,{bubbles:true,pointerType:'mouse',relatedTarget:to}));}
  const check=setInterval(()=>{
   const q=(sel)=>document.querySelector(sel), btn=q('.fh-launch'), menu=q('.workspace-menu');
@@ -122,6 +130,14 @@ window.addEventListener('load',async()=>{
   else if(step===1 && view.session && btn && !btn.hidden && q('.fh-context') && view.state?.id===view.session){
     const old=view.state;
     setState({...old,context_tokens:121000,context_window:200000,fh_action:{kind:'resume',revision:'synthetic'}});
+    q('.fh-context').click();
+    const dialog=q('.fh-context-dialog[open]');
+    if(!dialog || dialog.querySelector('.fh-pulse-line') || !dialog.textContent.includes('60%') ||
+        !dialog.textContent.replace(/\s/g,'').includes('79000'))return;
+    dialog.querySelector('.btn').click();q('.fh-sound-options').click();
+    const sound=q('.fh-audio-dialog[open]');
+    if(!sound || sound.querySelectorAll('input').length!==3 || sound.querySelector('.fh-demos,.fh-track'))return;
+    sound.querySelector('.btn').click();
     if(!q('#send').hidden||q('#fh-recover').hidden||!q('#fh-recover').textContent.includes('безопасно'))return;
     q('#input').value='KEEP_DRAFT'; drawSendButton();
     if(q('#send').hidden||!q('#fh-recover').hidden)return;
@@ -134,17 +150,32 @@ window.addEventListener('load',async()=>{
   else if(step===2 && mini && row && mini.textContent.includes('demo')){
     const r=mini.getBoundingClientRect();if(r.left<0||r.right>innerWidth||r.bottom>innerHeight)return;
     pointer(btn,'pointerout',mini);pointer(mini,'pointerenter',btn);step++;
-  } else if(step===3 || step===4){if(mini)step++;}
-  else if(step===5 && mini){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));step++;}
+  } else if(step===3 && row){failNext=true;fhUpdate(true);step++;}
+  else if(step===4 && mini?.textContent.includes('Повторить')){mini.querySelector('button').click();step++;}
+  else if(step===5 && row && mini.textContent.includes('demo')){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));step++;}
   else if(step===6 && !mini){pointer(menu,'pointerover');step++;}
   else if(step===7 && row){pointer(menu,'pointerdown');menu.click();step++;}
   else if(step===8 && q('.fh-overview-agents')){q('.fh-overview-agents').click();step++;}
   else if(step===9 && q('.fh-job .fh-report')){
     if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1)return;
+    const summary=q('.fh-job summary');summary.click();summary.focus();
+    const job=fhLast.data.agents[0];
+    fhOpen.render({agents:[{...job,task:'A'.repeat(320),model:'m'.repeat(80),seconds:20}],slot:2},0);
+    if(!q('.fh-stats').open || document.activeElement!==q('.fh-job summary') ||
+       q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1)return;
+    fhOpen.render(fhLast.data,0);
     q('.fh-job .fh-report').click();step++;
   } else if (step===10 && q('.fh-output')?.textContent.includes('CHECK_RESULT') &&
-      q('.fh-output')?.textContent.includes('PUBLIC_STEP') && q('.fh-job')?.textContent.includes('xhigh') &&
+      q('.fh-output')?.textContent.includes('PUBLIC_STEP') && q('.fh-effort')?.title.includes('xhigh') && q('.fh-effort').textContent.includes('Extra High') &&
       q('.fh-job')?.textContent.includes('Профиль #1')){
+    q('.fh-agent-dialog .btn').click();
+    const next=[...document.querySelectorAll('#sessions .row')].find(n=>n.querySelector('.fh-name-tag') && !n.closest('#pinned-list'));
+    if(!next)return;
+    realState=view.session;next.click();step++;
+  } else if(step===11 && view.session && view.state?.id===view.session && view.session!==realState){
+    if(mini || btn.classList.contains('fh-busy') || q('.fh-context').dataset.level!=='unknown')return;
+    btn.click();step++;
+  } else if(step===12 && q('.fh-empty') && !q('.fh-job') && !q('.fh-agents').textContent.includes('CHECK_TASK')){
     clearInterval(check);document.body.dataset.test='ok';return;
   }
   document.body.dataset.test=String(step);
@@ -202,7 +233,7 @@ window.addEventListener('load',async()=>{
             print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
             raise AssertionError("Chrome interaction failed")
         print(
-            "PASS: Chrome: sound/restore controls, draft preserved, no duplicate pins, title labels, hover on both triggers, pointer bridge, Esc, agent cards and report."
+            "PASS: Chrome: separate controls, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
         )
     finally:
         httpd.shutdown()

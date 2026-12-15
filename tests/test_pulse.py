@@ -40,11 +40,14 @@ const window = {AudioContext:class {
   createGain(){return {connect(){},gain:{setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}}}}
 }};
 const localStorage = {getItem(){return JSON.stringify({enabled:false})},setItem(k,v){this.prefs=JSON.parse(v)}};
-const view = {session:'A', state:{context_tokens:120,context_window:200}};
+const view = {session:'A', state:{id:'A',context_tokens:120,context_window:200}};
 const atWork = st => st && (st.busy || st.elsewhere);
 const fhJobs = async sid => { assert.equal(sid,view.session); calls++; return {agents:jobs}; };
 const fhButton = (cls,text,onclick) => Object.assign(el('button',cls,text), {onclick});
-const fhNum = String, openDialog = build => build(el());
+let shown, closed = false;
+const fhNum = String, openDialog = (build,cls) => new Promise(resolve=>{
+  shown = el('dialog',cls); build(shown,()=>{ closed=true; resolve(); });
+});
 """
 
 SCENARIO = r"""
@@ -53,13 +56,26 @@ SCENARIO = r"""
   const toggle = nodes['icon fh-sound'].onclick;
   assert.equal(ring.style['--load'],'60%');
   assert.match(ring.title,/120 .*200/);
+  ring.onclick();
+  assert.equal(shown['aria-label'],'Контекст чата');
+  assert.equal(nodes['fh-percent'].textContent,'60%');
+  assert.equal(nodes['fh-token-counts'].children.at(-1).textContent,'80');
+  assert.ok(!nodes['fh-pulse-line']);
+  view.state.id = 'old'; state(); assert.equal(ring.dataset.level,'unknown');
+  assert.equal(nodes['fh-percent'].textContent,'—');
+  view.state.id = 'A';
   view.state.context_window = 0; state(); assert.equal(ring.dataset.level,'unknown');
   view.state.context_window = 100; state(); assert.equal(ring.style['--load'],'100%');
   view.state.busy = true; state(); await tick(10000); assert.equal(calls,0);
   view.state.busy = false; state();
+  assert.equal(nodes['fh-token-counts'].children.at(-1).textContent,'0');
+  view.session = 'B'; state(); assert.ok(closed); view.session='A'; state();
   nodes['icon fh-sound-options'].onclick();
+  assert.equal(shown['aria-label'],'Настройки звука');
+  assert.ok(!nodes['fh-demos']);
   toggle(); await tick(60000); assert.equal(calls,0); assert.equal(tasks.size,0);
-  assert.equal(localStorage.prefs.enabled,true); assert.deepEqual(notes.splice(0),[440,659]);
+  assert.equal(localStorage.prefs.enabled,true); assert.equal(notes.length,0);
+  fhPulseEvent({type:'turn_end',status:'done',state:{id:'old'}}); await tick(500); assert.equal(notes.length,0);
   const end = (status,seq)=>fhPulseEvent({type:'turn_end',status,seq});
   view.replaying = true; end('error',1); view.replaying = false;
   end('interrupted',2); fhPulseEvent({type:'retry'}); await tick(5000); assert.equal(notes.length,0);

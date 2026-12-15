@@ -189,7 +189,11 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
        </Grid>
       </DataTemplate></ListBox.ItemTemplate>
      </ListBox>
-     <TextBlock Grid.Row="1" Name="Blank" Text="Нет подходящих профилей" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" Visibility="Collapsed"/>
+     <StackPanel Grid.Row="1" Name="Blank" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.LiveSetting="Polite">
+      <TextBlock Name="BlankIcon" Text="&#xE895;" FontFamily="Segoe MDL2 Assets" HorizontalAlignment="Center" FontSize="22" Foreground="{DynamicResource AccentText}"/>
+      <TextBlock Name="BlankTitle" Text="Загружаем профили…" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+      <TextBlock Name="BlankHint" Text="Проверяем данные профилей и открытые окна" Foreground="{DynamicResource Muted}" FontSize="13" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+     </StackPanel>
     </Grid>
    </Border>
    <DockPanel Grid.Row="3" Margin="2,8,0,0">
@@ -244,6 +248,7 @@ $script:LimitsWarning = ''
 $script:LimitsOutput = $null
 $script:refreshProc = $null
 $script:slots = @()
+$script:profilePhase = 'loading'
 $script:last = 0
 $script:pendingReady = $false
 $script:filter = 'All'
@@ -369,12 +374,25 @@ function New-StudioRow($s) {
     }
 }
 function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
+    # An unknown count is not zero. Keep successful rows during background refreshes.
+    $ready = $script:profilePhase -eq 'ready'
+    $ui.Heading.Text = $names[$filter]
+    $ui.Hint.Visibility = if ($ui.Search.Text) {'Collapsed'} else {'Visible'}
+    $ui.Filter.IsEnabled = $ui.NewSlot.IsEnabled = $ui.Apply.IsEnabled = $ui.Batch.IsEnabled = $ready
+    if (!$ready) {
+        $ui.Found.Text = ''
+        $ui.Blank.Visibility = 'Visible'
+        $failed = $script:profilePhase -eq 'failed'
+        $ui.BlankIcon.Text = if ($failed) { [char]0xE7BA } else { [char]0xE895 }
+        $ui.BlankTitle.Text = if ($failed) { 'Не удалось загрузить профили' } else { 'Загружаем профили…' }
+        $ui.BlankHint.Text = if ($failed) { 'Проверьте WSL и нажмите F5, чтобы повторить' } else { 'Проверяем данные профилей и открытые окна' }
+        return
+    }
     if (!$SelectId) { $SelectId = $ui.Profiles.SelectedItem.Source.Slot }
     if ($Rebuild) {
         $script:rows = @(foreach ($s in $slots) { New-StudioRow $s })
     }
     $term = $ui.Search.Text.Trim().TrimStart('#')
-    $ui.Hint.Visibility = if ($ui.Search.Text) {'Collapsed'} else {'Visible'}
     $counts = @{All=$slots.Count;Configured=0;Opened=0;Servers=0;Empty=0}
     $idx = 0; $i = 0
     $items = @(foreach ($row in $rows) {
@@ -396,7 +414,11 @@ function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
         $option.Header = "$($names[$key])   $($counts[$key])"
         $option.IsChecked = $key -eq $filter
     }
-    $ui.Heading.Text = $names[$filter]
+    if (!$i) {
+        $ui.BlankIcon.Text = [char]0xE721
+        $ui.BlankTitle.Text = if ($term) { 'Ничего не найдено' } else { 'Нет подходящих профилей' }
+        $ui.BlankHint.Text = if ($term) { 'Измените запрос или нажмите Esc для сброса поиска' } else { 'Выберите другой фильтр' }
+    }
     $ui.Found.Text = if ($term) {"$i из $($counts[$filter])"} else {[string]$i}
     $ui.Blank.Visibility = if ($i) {'Collapsed'} else {'Visible'}
     $ui.Profiles.ItemsSource = $items
@@ -511,6 +533,10 @@ $worker = {
 function Invoke-StudioWork($operation, $target) {
     if ($jobPS) { return }
     if ($operation -notin 'cache','manual','opening') { $script:pendingReady = $false }
+    if ($script:profilePhase -eq 'failed') {
+        $script:profilePhase = 'loading'
+        Show-StudioRows
+    }
     $script:operationName = $operation
     $script:jobPS = [PowerShell]::Create()
     [void]$jobPS.AddScript($worker.ToString()).AddArgument($managerFile).AddArgument($script:CfgFile).AddArgument($operation).AddArgument($target).AddArgument($script:Cfg.default_mode).AddArgument($script:SlotCount).AddArgument($script:StartingSlots).AddArgument($script:StartingServers)
@@ -530,6 +556,10 @@ function Complete-StudioWork {
             Save-Config -Path $script:CfgFile -Cfg $script:Cfg
         }
         $script:RecheckServersAt = $result.Recheck
+        if ($script:profilePhase -ne 'ready') {
+            $script:profilePhase = 'ready'
+            $ui.Note.Text = 'Двойной щелчок — открыть профиль'
+        }
         if ($result.Message) { $ui.Note.Text = $result.Message }
         Show-StudioRows -Rebuild -SelectId $script:focusId
         $script:focusId = 0
@@ -537,6 +567,10 @@ function Complete-StudioWork {
         $script:batchAt = [datetime]::UtcNow.AddSeconds(3)
     } catch {
         $script:pendingReady=$false
+        if ($script:profilePhase -ne 'ready') {
+            $script:profilePhase = 'failed'
+            Show-StudioRows
+        }
         $ui.Note.Text = 'Ошибка FH Menu. Проверьте WSL в терминале.'
         $queue.Clear()
         $script:RecheckServersAt = [datetime]::MaxValue
@@ -616,6 +650,7 @@ function Start-StudioConsole([int]$LinkId) {
 function Update-StudioTick {
     $now = [datetime]::UtcNow
     if ($jobPS) { if ($pending.IsCompleted) { Complete-StudioWork }; return }
+    if ($script:profilePhase -eq 'failed') { $ui.Sync.Text = 'F5 · повторить'; return }
     if ($linkProcess) {
         $ui.Sync.Text = 'Подключение в терминале…'
         if ($linkProcess.HasExited) {

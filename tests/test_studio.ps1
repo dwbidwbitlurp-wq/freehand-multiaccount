@@ -24,6 +24,7 @@ function Get-ProfileWindows { @{2=$true} }
 function Get-SlotsState {
     param($Count,[switch]$CacheOnly)
     if (!$CacheOnly) { throw 'Cache only' }
+    if (Test-Path "$ConfigPath.fail") { throw 'Mock WSL error' }
     $script:SlotCount=$Count
     foreach ($n in 1..$Count) {
         if ($n -gt 12 -or ($n -eq 11 -and (Test-Path "$ConfigPath.empty"))) {
@@ -51,12 +52,23 @@ function Open-Slot { param($Slot,$Mode,$AlreadyRunning,$SignedIn) "mock $Slot $M
     if (!$source.Contains($marker)) { throw 'Missing dialog marker' }
     $probe = @'
 $win.ShowActivated=$false; $win.ShowInTaskbar=$false; $win.Opacity=0
+if ($ui.BlankTitle.Text -ne 'Загружаем профили…' -or $ui.Found.Text -or $ui.NewSlot.IsEnabled) { throw 'False empty state before first frame' }
+Set-Content "$path.fail" '1'
 $win.Show()
 try {
     $timer.Stop()
     if (!$jobPS) { Invoke-StudioWork opening }
     if (!$pending.AsyncWaitHandle.WaitOne(5000)) { throw 'Worker timeout' }
     Complete-StudioWork
+    if ($ui.BlankTitle.Text -ne 'Не удалось загрузить профили' -or $ui.Found.Text) { throw 'Failed loading is not an empty list' }
+    Remove-Item "$path.fail"
+    Request-Refresh
+    if ($ui.BlankTitle.Text -ne 'Загружаем профили…' -or !$pending.AsyncWaitHandle.WaitOne(5000)) { throw 'Retry loading' }
+    Complete-StudioWork
+    if ($ui.Blank.Visibility -ne 'Collapsed' -or !$ui.NewSlot.IsEnabled -or $ui.Found.Text -ne '12') { throw 'Loaded state' }
+    $ui.Search.Text = 'not-in-the-list'
+    if ($ui.BlankTitle.Text -ne 'Ничего не найдено' -or $ui.Blank.Visibility -ne 'Visible') { throw 'Empty search' }
+    $ui.Search.Clear()
     if ($ui.Profiles.Items.Count -ne 12 -or $rows[0].Five.Value -ne 55) { throw "Rows: $($ui.Note.Text)" }
     $win.UpdateLayout()
     if ($win.Background.ToString() -ne '#FF10131A' -or $script:Cfg.studio_theme -ne 'dark') { throw 'Default theme' }

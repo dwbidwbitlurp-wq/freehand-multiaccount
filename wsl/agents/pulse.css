@@ -1,5 +1,7 @@
 /* Header: the arc is the latest reported context, not total token spend. */
 .fh-pulse {display:flex;align-items:center;gap:0;flex:none}
+.fh-audio {display:flex;align-items:center;margin-left:2px;padding-left:4px;position:relative}
+.fh-context:not([hidden]) + .fh-audio::before {content:"";position:absolute;left:0;height:15px;border-left:1px solid var(--hair)}
 .fh-pulse .icon {width:29px;height:30px;flex:none;border-radius:9px}
 .fh-pulse .fh-sound-options {width:19px}
 .fh-pulse .fh-sound-options .i {width:14px;height:14px}
@@ -8,16 +10,25 @@
 .fh-context:not([hidden]) {display:inline-flex}
 .fh-context {align-items:center;gap:6px;min-height:30px;padding:0 7px;margin-right:3px;border-radius:10px;color:var(--soft);font:550 12px/1 var(--sans);font-variant-numeric:tabular-nums;--arc:var(--accent)}
 .fh-context:hover {background:var(--hover)}
-.fh-context[data-level=warm] {--arc:#cf8c2d}
-.fh-context[data-level=high] {--arc:var(--red);color:var(--red)}
+.fh-context[data-level=warm],.fh-track[data-level=warm] {--arc:#cf8c2d}
+.fh-context[data-level=high],.fh-track[data-level=high] {--arc:var(--red);color:var(--red)}
 .fh-context::before {content:'';display:block;width:20px;height:20px;border-radius:50%;background:conic-gradient(var(--arc) var(--load),color-mix(in srgb,var(--muted) 23%,transparent) 0);mask:radial-gradient(closest-side,transparent 67%,black 72%)}
 .fh-context[data-level=unknown]::before {background:repeating-conic-gradient(var(--muted) 0 12deg,transparent 12deg 30deg);opacity:.6}
-.fh-pulse-dialog .fh-pulse-detail {color:var(--ink);font-variant-numeric:tabular-nums;margin-top:14px}
+dialog.fh-context-dialog,dialog.fh-audio-dialog {width:min(368px,calc(100vw - 30px));padding:21px 22px 18px;border-radius:18px}
+.fh-context-header {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fh-context-header h2 {margin:0}
+.fh-percent {font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.6px}
+.fh-track {height:7px;border-radius:8px;overflow:hidden;background:var(--fill-strong);margin:14px 0 19px}
+.fh-track span {display:block;height:100%;background:var(--arc,var(--accent));border-radius:inherit}
+.fh-token-unit {color:var(--muted);font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase}
+.fh-token-counts {display:grid;grid-template-columns:1fr auto;gap:9px;margin:9px 0 14px;color:var(--soft);font-size:13px}
+.fh-token-counts dd {margin:0;font-variant-numeric:tabular-nums;text-align:right;color:var(--ink);font-weight:550}
+.fh-token-counts :is(dt,dd):nth-last-child(-n+2) {border-top:1px solid var(--hair);padding-top:9px}
+.fh-context-hint {line-height:1.55;font-size:12px;color:var(--muted)}
+.fh-audio-dialog h2 {margin-bottom:20px}
 .fh-pulse-line {display:flex;align-items:center;gap:10px;font-size:13px;margin:15px 0;cursor:pointer}
 .fh-pulse-line input {accent-color:var(--accent);cursor:pointer;margin:0}
 .fh-pulse-line input[type=range] {min-width:0;flex:1}
 .fh-pulse-line output {min-width:4ch;text-align:right;color:var(--soft);font-variant-numeric:tabular-nums}
-.fh-demos {display:flex;gap:5px;flex-wrap:wrap;margin-top:10px}
-.fh-demos .btn {font-size:12px;padding:6px 9px}
 @media (max-width:600px){.fh-context {padding:0 4px;gap:4px;margin:0}.fh-context::before{width:17px;height:17px}}
 @media (max-width:420px){.fh-context span{display:none}.fh-pulse .fh-sound-options{width:17px}#head .head-tools{gap:0}}
