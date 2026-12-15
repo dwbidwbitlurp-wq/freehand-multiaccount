@@ -11,30 +11,77 @@ const fhPulseEvent = (() => {
     }
   } catch {} // Private windows can deny storage.
 
-  const ring = fhButton('fh-context', '', settings);
+  const ring = fhButton('fh-context', '', showContext);
   const value = el('span');
   ring.append(value);
   const sound = fhButton('icon fh-sound', '', toggle);
   const options = fhButton('icon fh-sound-options', '', settings, 'down');
-  options.title = 'Контекст и настройки звука';
+  options.title = 'Настройки звука';
   options.setAttribute('aria-label', options.title);
   const controls = el('div', 'fh-pulse');
-  controls.append(ring, sound, options);
+  const audioButtons = el('div', 'fh-audio');
+  audioButtons.append(sound, options);
+  controls.append(ring, audioButtons);
   document.querySelector('#head .head-tools').prepend(controls);
 
+  // This is the last request size, not the chat transcript or a lifetime total.
+  let detail;
   function context() {
-    const {context_tokens:n, context_window:max} = view.state || {};
-    ring.hidden = !view.session;
-    const known = Number.isFinite(n) && n >= 0 && Number.isFinite(max) && max > 0;
+    if (detail && detail.sid !== view.session) {
+      detail.close(null);
+      detail = null;
+    }
+    const state = view.session && view.state?.id === view.session ? view.state : null;
+    const n = state?.context_tokens, max = state?.context_window;
+    const count = Number.isFinite(n) && n > 0;
+    const capacity = Number.isFinite(max) && max > 0;
+    const known = count && capacity;
     const percent = known ? n / max * 100 : 0;
-    const label = !known ? '—' : percent > 0 && percent < 1 ? '<1%' : `${Math.floor(percent)}%`;
+    const label = !known ? '—' : percent < 1 ? '<1%' : `${Math.floor(percent)}%`;
+    ring.hidden = !view.session;
     value.textContent = label;
     ring.style.setProperty('--load', Math.min(100, percent) + '%');
     ring.dataset.level = !known ? 'unknown' : percent >= 95 ? 'high' : percent >= 80 ? 'warm' : 'normal';
-    ring.title = known ? `Контекст последнего запроса: ${fhNum(n)} из ${fhNum(max)} токенов (${label})` : 'Загрузка контекста неизвестна';
-    ring.setAttribute('aria-label', ring.title + '. Настройки звука');
-    const detail = document.querySelector('.fh-pulse-detail');
-    if (detail) detail.textContent = ring.title;
+    ring.title = known ? `Контекст чата: ${fhNum(n)} из ${fhNum(max)} токенов (${label})` : 'Контекст чата · нет оценки';
+    ring.setAttribute('aria-label', ring.title);
+    if (!detail) return;
+    detail.pct.textContent = label;
+    detail.track.dataset.level = ring.dataset.level;
+    detail.fill.style.width = Math.min(100, percent) + '%';
+    detail.used.textContent = count ? fhNum(n) : '—';
+    detail.limit.textContent = capacity ? fhNum(max) : '—';
+    detail.left.textContent = known ? fhNum(Math.max(0, max - n)) : '—';
+    detail.hint.textContent = !count ? 'Пока нет данных о размере запроса.' : !capacity ? 'Размер окна модели не указан.' :
+      'Здесь показан размер последнего запроса. Длинную переписку модель может получать в сокращённом виде.';
+  }
+  function closeRow(done) {
+    const row = el('div','row');
+    row.append(fhButton('btn ink','Закрыть',()=>done(null)));
+    return row;
+  }
+  async function showContext() {
+    if (!view.session) return;
+    const current = {sid:view.session};
+    await openDialog((box, done) => {
+      box.setAttribute('aria-label', 'Контекст чата');
+      const header = el('div','fh-context-header');
+      const pct = el('strong','fh-percent');
+      header.append(el('h2','','Контекст чата'), pct);
+      const track = el('div','fh-track'), fill = el('span');
+      track.append(fill);
+      const list = el('dl','fh-token-counts');
+      function item(label) {
+        const number = el('dd');
+        list.append(el('dt','',label), number);
+        return number;
+      }
+      const hint = el('p','fh-context-hint');
+      detail = Object.assign(current, {pct, track, fill, close:done, hint,
+        used:item('Последний запрос'), limit:item('Окно модели'), left:item('Осталось примерно')});
+      box.append(header, track, el('div','fh-token-unit','Токены'), list, hint, closeRow(done));
+      context();
+    }, 'fh-context-dialog');
+    if (detail === current) detail = null;
   }
 
   // A soft plucked pair, a low falling third and a syncopated call. Helpers answer higher and quieter.
@@ -88,17 +135,13 @@ const fhPulseEvent = (() => {
       osc.stop(start + .36);
     }
   }
-  async function preview(kind) {
-    try { await unlock(); play(kind); }
-    catch { toast('Браузер не разрешил воспроизведение звука'); }
-  }
   function save() {
     try { localStorage.setItem(key, JSON.stringify(prefs)); } catch {}
     paint();
   }
   function toggle() {
     prefs.enabled = !prefs.enabled;
-    if (prefs.enabled) void preview('done');
+    if (prefs.enabled) arm();
     else {
       cancel();
       if (audio) { audio.close().catch(() => {}); audio = null; }
@@ -108,15 +151,15 @@ const fhPulseEvent = (() => {
   }
   function settings() {
     openDialog((box, done) => {
-      box.append(el('h2','','Контекст и звук'), el('p','fh-pulse-detail',ring.title),
-        el('p','','Показатель обновляется по данным Freehand. Он не гарантирует сохранность истории.'));
+      box.setAttribute('aria-label', 'Настройки звука');
+      box.append(el('h2','','Звуковые уведомления'));
       function check(text, checked, change) {
         const label = el('label','fh-pulse-line'), input = el('input');
         input.type = 'checkbox'; input.checked = checked; input.onchange = change;
         label.append(input, text); box.append(label);
       }
-      check('Звуки в открытом чате', prefs.enabled, toggle);
-      check('Включая субагентов', prefs.helpers, () => {
+      check('Уведомления в открытом чате', prefs.enabled, toggle);
+      check('Включать уведомления агентов', prefs.helpers, () => {
         prefs.helpers = !prefs.helpers;
         if (pending?.helper) cancel();
         save(); update();
@@ -125,14 +168,8 @@ const fhPulseEvent = (() => {
       slider.type = 'range'; slider.min = '1'; slider.max = '100'; slider.value = prefs.volume;
       slider.oninput = () => { prefs.volume = Number(slider.value); level.textContent = prefs.volume + '%'; save(); };
       line.append('Громкость', slider, level);
-      const demos = el('div','fh-demos');
-      for (const [kind, text] of [['done','Готово'],['error','Ошибка'],['attention','Нужно внимание']]) {
-        demos.append(fhButton('btn', '▷ ' + text, () => preview(kind)));
-      }
-      const row = el('div','row');
-      row.append(fhButton('btn ink','Закрыть',()=>done(null)));
-      box.append(line, el('p','','Прослушать сигналы · у субагентов тон выше и тише'), demos, row);
-    }, 'fh-pulse-dialog');
+      box.append(line, closeRow(done));
+    }, 'fh-audio-dialog');
   }
 
   // One short burst -> one sound; an error or a limit outranks normal completion.
@@ -199,7 +236,7 @@ const fhPulseEvent = (() => {
     if (watch && (watch.sid !== session || !prefs.enabled || !prefs.helpers)) {
       clearTimeout(watch.timer); watch = null;
     }
-    if (!watch && session && prefs.enabled && prefs.helpers && atWork(view.state)) {
+    if (!watch && session && view.state?.id === session && prefs.enabled && prefs.helpers && atWork(view.state)) {
       watch = {sid:session, failures:0};
       void poll(watch);
     }
@@ -207,7 +244,7 @@ const fhPulseEvent = (() => {
   addEventListener('freehand-state', update);
   paint(); update();
   return ev => {
-    if (view.replaying || !prefs.enabled || !view.session) return;
+    if (view.replaying || !prefs.enabled || !view.session || (ev.state?.id && ev.state.id !== view.session)) return;
     if (ev.type === 'hello' && !ev.resumed) lastSeq = null;
     if (ev.type !== 'turn_end' && !(ev.type === 'external' && ev.done) &&
         !(ev.type === 'idle' && ev.problem) && !prompts.includes(ev.type)) return;

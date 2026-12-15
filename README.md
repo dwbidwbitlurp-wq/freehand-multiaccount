@@ -87,8 +87,10 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 ### Sound, context and recovery
 
-- The top-right ring shows the **last request** relative to the model's context window. It is not a history-integrity indicator. Unknown usage displays a dash. Usage can decrease after context reduction.
-- Click or press a key in the page to allow browser audio. The speaker toggles sounds. Click the ring or arrow to preview the three signals, adjust volume or mute helper sounds separately. Signals are for the currently open chat. Manual stops are silent.
+- Studio distinguishes loading, a failed profile lookup (retry with F5), and a search with no matches.
+- The header ring opens **last request** usage, model window and estimated remaining tokens. A dash means no estimate yet. Input may shrink when a long conversation is passed to the model in condensed form. In Shared mode reopen the same chat, not a new one with a similar title.
+- The speaker toggles notifications for the open chat. Its arrow opens volume and helper notifications independently of context. No preview sound is played. Browser audio needs an initial interaction on the page. Manual stops are silent.
+- Hover over workspace overview or agents for up to four jobs in the current chat, active first. In the drawer, expand the token count for statistics, or open the report for the answer. Only the launching profile can stop a job.
 - With an empty composer, **Продолжить безопасно** appears after a failed or usage-limited turn. It sends a new message asking the model to verify work before continuing, not an automatic replay of the prior command. It cannot roll back side effects; verify important actions yourself.
 - In Shared mode, **Продолжить здесь** asks for confirmation to interrupt an active turn in another updated web slot. It waits for a matching release, the writer lock and the source helpers before submitting a new turn. Unavailable peers, queued messages and unconfirmed stops prevent takeover. Independent background programs and completed operations are not rolled back. Start typing to restore the normal send control.
 
