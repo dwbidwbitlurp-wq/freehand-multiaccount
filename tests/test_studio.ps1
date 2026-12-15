@@ -27,11 +27,11 @@ function Get-SlotsState {
     if (Test-Path "$ConfigPath.fail") { throw 'Mock WSL error' }
     $script:SlotCount=$Count
     foreach ($n in 1..$Count) {
-        if ($n -gt 12 -or ($n -eq 11 -and (Test-Path "$ConfigPath.empty"))) {
+        if (($n -eq 4 -and (Test-Path "$ConfigPath.cleared")) -or $n -gt 12 -or ($n -eq 11 -and (Test-Path "$ConfigPath.empty"))) {
             [pscustomobject]@{Slot=$n;Configured=$false;Running=$false;SignedIn=$false;WindowState='closed';Email='';Limits=@{state='unlinked'}}
             continue
         }
-        [pscustomobject]@{Slot=$n;Configured=$true;Running=$false;SignedIn=$true;WindowState='closed';Email="demo$n@example.com";
+        [pscustomobject]@{Slot=$n;ResetStamp='3-0-4-10';Configured=$true;Running=$false;SignedIn=$true;WindowState='closed';Email="demo$n@example.com";
         Limits=@{state='ok';stale=($n -ne 4);checked=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds();windows=@(@{remaining_percent=55;minutes=300;resets_at=0})}}
     }
 }
@@ -39,6 +39,11 @@ function Start-BackgroundLimitsRefresh {
     $script:LimitsOutput=[Threading.Tasks.Task]::FromResult('[{"slot":1,"limits":{"state":"denied"}}]')
     $script:RefreshDeadline=[datetime]::UtcNow.AddSeconds(10)
     [pscustomobject]@{HasExited=$true;ExitCode=0}
+}
+function Reset-MenuProfile($Target) {
+    if ($Target.Slot -ne 4) { throw 'Wrong reset target' }
+    Set-Content -LiteralPath "$ConfigPath.cleared" -Value '1'
+    return 'cleared:4'
 }
 function Stop-BackgroundProcess {}
 function Sync-WslSlotCount {}
@@ -234,6 +239,30 @@ try {
     Press $ui.Settings
     Press $ui.Batch
     if ($queue.Count) {throw 'Batch launch was not cancelled'}
+
+    function Confirm-Studio($question) { $script:resetQuestion=$question; return $script:approveReset }
+    $script:approveReset=$false
+    $script:actionSlot=4
+    $slots[3].WindowState='closed'
+    $slots[1].WindowState='open'
+    Update-RowMenu $slots[3]
+    Press $rowMenu.Items[4]
+    if ($jobPS -or $resetQuestion) {throw 'Must close the browser group first'}
+    $slots[1].WindowState='closed'
+    Press $rowMenu.Items[4]
+    if ($jobPS -or $resetQuestion -notmatch '#4' -or $resetQuestion -notmatch 'demo4@example.com') {throw "Reset cancellation or target: note=$($ui.Note.Text) question=$resetQuestion job=$jobPS refresh=$refreshProc"}
+    $script:approveReset=$true
+    $slots[3].Running=$true
+    Press $rowMenu.Items[4]
+    if ($jobPS) {throw 'Clearing active profile allowed'}
+    $slots[3].Running=$false
+    $ui.Profiles.SelectedIndex=0
+    Press $rowMenu.Items[4]
+    Finish-TestWork
+    if ($ui.Note.Text -ne 'cleared:4' -or !(Test-EmptySlot $slots[3]) -or !$slots[0].Configured) { throw 'Wrong slot cleared' }
+    Update-RowMenu $slots[3]
+    if ($rowMenu.Items[4].IsEnabled -or $rowMenu.Items[4].Visibility -ne 'Collapsed') { throw 'Empty profile reset available' }
+    Write-Output 'OK: reset confirmation, cancellation, active slot and selected profile isolation'
 
 } finally { $win.Close() }
 '@

@@ -12,7 +12,7 @@ for f in install-wsl.sh fh-open-browser fh-slot fh-refresh-limits; do
 done
 
 echo "[2/3] Checking Python syntax..."
-for f in fh-slots-json fh-status fh-stop; do
+for f in fh-slots-json fh-status fh-stop fh-reset; do
     python3 -c "import py_compile, tempfile, os; fd, p = tempfile.mkstemp(); os.close(fd); py_compile.compile('$WSL_DIR/$f', cfile=p, doraise=True); os.unlink(p)"
     echo "  OK: $f"
 done

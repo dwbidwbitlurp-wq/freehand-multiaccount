@@ -157,7 +157,9 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
       <DockPanel Grid.Column="4" Margin="2,0,14,0"><TextBlock Text="Неделя" Style="{StaticResource muted}"/><TextBlock Text="Сброс" HorizontalAlignment="Right" Style="{StaticResource muted}"/></DockPanel>
      </Grid>
      <ListBox Grid.Row="1" Name="Profiles" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel">
-      <ListBox.ContextMenu><ContextMenu><MenuItem Tag="launch" Header="Открыть профиль"/><MenuItem Tag="link" Header="Подключить лимиты"/><Separator Margin="6,4"><Separator.Template><ControlTemplate TargetType="Separator"><Border Height="1" Background="{DynamicResource Outline}"/></ControlTemplate></Separator.Template></Separator><MenuItem Tag="stop" Header="Остановить сервер" Foreground="{DynamicResource Danger}"/></ContextMenu></ListBox.ContextMenu>
+      <ListBox.ContextMenu><ContextMenu><MenuItem Tag="launch" Header="Открыть профиль"/><MenuItem Tag="link" Header="Подключить лимиты"/><Separator Margin="6,4"><Separator.Template><ControlTemplate TargetType="Separator"><Border Height="1" Background="{DynamicResource Outline}"/></ControlTemplate></Separator.Template></Separator><MenuItem Tag="stop" Header="Остановить сервер" Foreground="{DynamicResource Danger}"/>
+       <MenuItem Tag="reset" Header="Очистить профиль…" Foreground="{DynamicResource Danger}"/>
+      </ContextMenu></ListBox.ContextMenu>
       <ListBox.ItemTemplate><DataTemplate>
        <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="111"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions>
@@ -443,6 +445,9 @@ function Update-RowMenu($target) {
     $link.Visibility = if ($canLink) { 'Visible' } else { 'Collapsed' }
     $link.Header = if ($target.Limits.state -eq 'signed_out') { 'Повторить вход для лимитов' } else { 'Подключить лимиты' }
     $rowMenu.Items[3].IsEnabled = [bool]$target.Running
+    $canClear = $target -and !(Test-EmptySlot $target) -and $target.ResetStamp
+    $rowMenu.Items[4].Visibility = if ($canClear) { 'Visible' } else { 'Collapsed' }
+    $rowMenu.Items[4].IsEnabled = [bool]$canClear
 }
 function Open-RowMenu($row, $anchor) {
     if (!$row) { return }
@@ -518,6 +523,7 @@ $worker = {
             $message = Open-Slot -Slot $target -Mode $modeName -AlreadyRunning $false -SignedIn $false
         }
         open { $message = Open-Slot -Slot $target.Slot -Mode $modeName -AlreadyRunning $target.Running -SignedIn $target.SignedIn }
+        reset { $message = Reset-MenuProfile $target }
         stop {
             Stop-FreehandSlot -Target $target
             if ($LASTEXITCODE) { throw 'fh-stop' }
@@ -541,7 +547,7 @@ function Invoke-StudioWork($operation, $target) {
     $script:jobPS = [PowerShell]::Create()
     [void]$jobPS.AddScript($worker.ToString()).AddArgument($managerFile).AddArgument($script:CfgFile).AddArgument($operation).AddArgument($target).AddArgument($script:Cfg.default_mode).AddArgument($script:SlotCount).AddArgument($script:StartingSlots).AddArgument($script:StartingServers)
     $script:pending = $jobPS.BeginInvoke()
-    $ui.Sync.Text = 'Обновление статусов…'
+    $ui.Sync.Text = if ($operation -eq 'reset') { 'Очистка профиля…' } else { 'Обновление статусов…' }
     Update-RefreshIndicator
 }
 function Complete-StudioWork {
@@ -626,6 +632,35 @@ function Invoke-Quick([switch]$EmptySlot) {
 }
 function Confirm-Studio($question) {
     return [Windows.MessageBox]::Show($win,$question,'Freehand Studio','YesNo','Warning','No') -eq 'Yes'
+}
+function Request-ProfileReset($item) {
+    if (!$item -or (Test-Busy) -or (Test-EmptySlot $item)) { return }
+    $id = [int]$item.Slot
+    if ($item.Running -or $item.WindowState -ne 'closed') {
+        $ui.Note.Text = "Сначала закройте окно #$id и выберите «⋯ → Остановить сервер»."
+        return
+    }
+    if (@($slots | Where-Object { $_.WindowState -in 'open','starting' }).Count) {
+        $ui.Note.Text = 'Закройте окна браузера FH Menu. Останавливать остальные серверы не нужно.'
+        return
+    }
+    if ($refreshProc -or $queue.Count) {
+        $ui.Note.Text = 'Дождитесь окончания проверки лимитов и запуска профилей.'
+        return
+    }
+    $account = if ($item.Email) { " · $($item.Email)" } else { '' }
+    $question = "Очистить профиль #$id${account}?`n`nБудут удалены входы Freehand и Codex, настройки, личные чаты, данные помощников и весь профиль браузера #$id (включая пароли, историю и закладки).`n`nДругие профили останутся. В режиме Shared новый аккаунт также увидит общие чаты. Отменить удаление нельзя."
+    # The nested modal dispatcher must not start a queued launch or a refresh.
+    $runningTimer = $timer.IsEnabled
+    $timer.Stop()
+    try {
+        if (!(Confirm-Studio $question)) { return }
+        $script:pendingReady = $false
+        $script:filter = 'All'; $ui.Search.Clear()
+        $script:focusId = $id
+        $ui.Note.Text = "Очищаю профиль #$id…"
+        Invoke-StudioWork reset $item
+    } finally { if ($runningTimer) { $timer.Start() } }
 }
 function Request-Stop($target) {
     if (Test-Busy) { return }
@@ -746,6 +781,7 @@ foreach ($option in $rowMenu.Items) {
             switch ($this.Tag) {
                 'launch' { Open-StudioSlot $target }
                 'link' { if (Test-CanLinkLimits $target) { Start-StudioConsole $target.Slot } }
+                'reset' { Request-ProfileReset $target }
                 'stop' { if ($target.Running) { Request-Stop $target.Slot } }
             }
         })
@@ -831,6 +867,12 @@ $win.Add_PreviewKeyDown({
         if (!$_.IsRepeat) { Invoke-Quick }
     } else { return }
     $_.Handled = $true
+})
+$win.Add_Closing({
+    if ($jobPS -and $operationName -eq 'reset') {
+        $_.Cancel = $true
+        $ui.Note.Text = 'Дождитесь завершения очистки перед закрытием Studio.'
+    }
 })
 $win.Add_ContentRendered({ if (!$timer.IsEnabled) { Invoke-StudioWork opening; $timer.Start() } })
 Show-StudioRows -Rebuild

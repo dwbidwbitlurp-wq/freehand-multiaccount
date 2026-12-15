@@ -440,11 +440,14 @@ function Get-SlotsState {
         $signedIn = if ($fh) { [bool]$fh.signed_in } else { $false }
         $email = if ($fh -and $fh.email) { [string]$fh.email } elseif ($chromeName) { [string]$chromeName } else { "" }
         $running = if ($fh) { [bool]$fh.running } else { $false }
-        $configured = $signedIn -or $hasChrome
+        $configured = $signedIn -or $hasChrome -or $hasCookies -or ($fh -and $fh.api_keys) -or ($fh -and $fh.limits.state -ne 'unlinked')
+        $browserStamp = if ([IO.Directory]::Exists($profDir)) { [IO.Directory]::GetCreationTimeUtc($profDir).Ticks } else { 0 }
 
         [PSCustomObject]@{
             Slot       = $i
-            Configured = $configured
+            Configured = [bool]$configured
+            BrowserStamp = $browserStamp
+            ResetStamp = if ($fh) { [string]$fh.reset_stamp } else { '' }
             HasChrome  = $hasChrome
             HasCookies = $hasCookies
             SignedIn   = $signedIn
@@ -546,6 +549,65 @@ function Has-LinkedLimits {
         }
     }
     return $false
+}
+
+# Chromium keeps Local State in memory across all windows in this user-data-dir.
+# Only the FH Menu browser group needs to exit; never terminate any browser here.
+function Test-ManagedBrowserOpen {
+    $windows = Get-ProfileWindows
+    if ($null -eq $windows -or $windows.Count) { return $true }
+    $root = [IO.Path]::GetFullPath($UserDataDir).TrimEnd('\')
+    $processes = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='brave.exe'" -ErrorAction Stop
+    foreach ($p in $processes) {
+        if ($p.CommandLine -match '(?i)--user-data-dir(?:=|\s+)(?:"([^"]+)"|([^\s"]+))') {
+            $dir = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+            if ([IO.Path]::GetFullPath($dir).TrimEnd('\') -eq $root) { return $true }
+        }
+    }
+    return $false
+}
+
+function Reset-MenuProfile($Target) {
+    $n = [int]$Target.Slot
+    if ($n -lt 1 -or $n -gt 500 -or $Target.ResetStamp -notmatch '^\d+-\d+-\d+-\d+$') {
+        return 'Не удалось проверить профиль. Обновите FH Menu и нажмите F5.'
+    }
+    $ErrorActionPreference = 'Stop'
+    try {
+        $root = [IO.Path]::GetFullPath($UserDataDir).TrimEnd('\')
+        $expected = [IO.Path]::GetFullPath((Join-Path $script:Cfg.data_dir 'browsers\chrome'))
+        if ($root -ne $expected) { return 'Каталог браузера не совпадает с настройками FH Menu.' }
+        $current = Get-SlotsState -Count $script:SlotCount -CacheOnly | Where-Object Slot -eq $n | Select-Object -First 1
+        if (!$current -or $current.ResetStamp -ne $Target.ResetStamp -or $current.Email -ne $Target.Email -or
+            $current.BrowserStamp -ne $Target.BrowserStamp -or $current.SignedIn -ne $Target.SignedIn) {
+            return 'Данные профиля изменились. Проверьте список и повторите.'
+        }
+        if ($current.Running -or $current.WindowState -ne 'closed') { return "Сначала закройте окно и остановите сервер #$n." }
+        if (Test-ManagedBrowserOpen) { return 'Закройте окна браузера FH Menu и повторите. Личный браузер закрывать не нужно.' }
+        foreach ($path in @($root, (Join-Path $root "Freehand-$n"), (Join-Path $root 'Local State'))) {
+            if ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)) {
+                if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { return 'Очистка перенаправленного каталога запрещена.' }
+            }
+        }
+        $token = [guid]::NewGuid().ToString('N')
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($root))
+        $stamp = $Target.ResetStamp
+        $reply = & wsl.exe -d $WslDistro -- sh -c "exec `$HOME/.local/bin/fh-reset --confirmed $n $stamp $token $encoded" 2>$null
+        if ($LASTEXITCODE) { return 'Не удалось выполнить очистку. Проверьте WSL и обновите FH Menu.' }
+        $result = [string]($reply | Select-Object -Last 1)
+        switch ($result) {
+            'busy' { return "Профиль #$n занят. Дождитесь завершения задач, входа и проверки лимитов." }
+            'changed' { return 'Данные изменились. Обновите список перед повторной очисткой.' }
+            'unsafe' { return 'Не удалось подтвердить безопасные пути профиля. Проверьте настройки FH Menu.' }
+        }
+        if ($result -notin 'cleared','partial') { return 'Очистка не завершена. Закройте браузер FH Menu и проверьте доступ к файлам.' }
+        $stage = Join-Path $root ".fh-clear-$token"
+        try {
+            if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
+        } catch { return "Профиль #$n отключён, но остались файлы: $stage" }
+        if ($result -eq 'partial') { return "Профиль #$n отключён, но остались файлы WSL: ~/.fh-clear-$token" }
+        return "Профиль #$n очищен. Откройте его двойным щелчком для нового входа."
+    } catch { return 'Ошибка проверки или очистки. Нажмите F5 и проверьте состояние профиля.' }
 }
 
 function Open-Slot {
