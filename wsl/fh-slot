@@ -25,6 +25,11 @@ if [ $# -ge 1 ]; then
     shift
 fi
 
+# A reset holds an exclusive lock; menu launches share it, including reopen.
+config="${XDG_CONFIG_HOME:-$HOME/.config}/freehand-multi"
+mkdir -p "$config"
+exec 8>>"$config/slot-$SLOT.lock"
+flock -sn 8 || { echo "Profile #$SLOT is being cleared." >&2; exit 75; }
 FH_DIR="$HOME/.freehand-$SLOT"
 CX_DIR="$FH_DIR/codex"
 mkdir -p "$FH_DIR"

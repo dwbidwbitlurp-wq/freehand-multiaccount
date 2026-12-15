@@ -43,7 +43,7 @@ if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
     # Remove only extension-owned links and code, never WSL conversations.
     & wsl.exe -d $WslDistro -- sh -c 'ext="$HOME/.local/share/fh-agents"; if [ -f "$ext/.fh-menu-mode" ] && [ -f "$ext/install-chat.py" ]; then python3 "$ext/install-chat.py" Isolated; fi'
     if ($LASTEXITCODE -ne 0) { Write-Warning "Could not remove the optional WSL chat extension." }
-    & wsl.exe -d $WslDistro -- sh -c 'rm -f "$HOME/.local/bin/fh-freehand-web" "$HOME/.local/bin/fh-open-browser" "$HOME/.local/bin/fh-slot" "$HOME/.local/bin/fh-slots-json" "$HOME/.local/bin/fh-refresh-limits" "$HOME/.local/bin/fh-status" "$HOME/.local/bin/fh-stop" "$HOME/.local/bin"/fh[0-9]* "$HOME/.local/bin"/chrome-fh[0-9]*' 2>$null
+    & wsl.exe -d $WslDistro -- sh -c 'rm -f "$HOME/.local/bin/fh-freehand-web" "$HOME/.local/bin/fh-open-browser" "$HOME/.local/bin/fh-slot" "$HOME/.local/bin/fh-slots-json" "$HOME/.local/bin/fh-refresh-limits" "$HOME/.local/bin/fh-status" "$HOME/.local/bin/fh-stop" "$HOME/.local/bin/fh-reset" "$HOME/.local/bin"/fh[0-9]* "$HOME/.local/bin"/chrome-fh[0-9]*' 2>$null
 }
 
 if ($RemoveData) {

@@ -85,6 +85,14 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 ![Studio warnings for connection errors, access denial, account bans and expired subscriptions (synthetic data)](studio-status.png)
 
+### Clear one profile for a different account
+
+1. Let work in that profile finish. Close **FH Menu browser windows** because Chromium keeps the profile index in memory. Leave Studio and your personal browser open.
+2. If that slot has an active server, use **⋯ → Остановить сервер** on that row only. Wait for any quota check to finish.
+3. Choose **⋯ → Очистить профиль…**. Check the slot number and email, then confirm. Double-click the same row to sign in again.
+
+**Permanent local deletion:** this removes that slot’s Freehand and Codex data, keys, settings, private chats, helper data and browser profile, including saved passwords, cookies, history and bookmarks. Export anything you need first. The provider account, subscription and other slots are not deleted. **In Shared mode the shared chats remain visible to the next account.**
+
 ### Sound, context and recovery
 
 - Studio distinguishes loading, a failed profile lookup (retry with F5), and a search with no matches.

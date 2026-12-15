@@ -451,6 +451,20 @@ def scan_running_web() -> dict[str, int]:
     return running
 
 
+def slot_stamp(slot):
+    # Compare with the identity seen before the confirmation dialog. No secrets.
+    def stamp(p):
+        try:
+            st = p.lstat()
+            return f'{st.st_ino}-{st.st_mtime_ns if p != slot else 0}'
+        except FileNotFoundError:
+            return '0-0'
+    try:
+        return stamp(slot) + '-' + stamp(slot / 'auth.json')
+    except OSError:
+        return ''  # unavailable identity: keep the list usable but disable reset
+
+
 def main() -> int:
     req_count, fresh, no_limits, cache_only = parse_args(sys.argv[1:])
     if '--menu' in sys.argv:
@@ -485,6 +499,7 @@ def main() -> int:
 
     if cache_only:
         for s in slots:
+            s['reset_stamp'] = slot_stamp(Path(s['freehand_home']))
             s["limits"] = read_cached_limits(Path(s["freehand_home"]))
     elif not no_limits:
         linked_indices = [
