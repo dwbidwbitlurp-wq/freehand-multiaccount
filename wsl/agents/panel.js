@@ -1,3 +1,14 @@
+// Only UI metadata. Never borrow the previous event's clock for an undated history item.
+function fhEventTime(parent, event) {
+  const ms = event.at ? event.at * 1000 : view.replaying ? 0 : view.clock;
+  if (!parent || !Number.isFinite(ms) || ms <= 0 || ms > 8.64e15) return;
+  const date = new Date(ms);
+  const stamp = el('time', 'fh-event-time', clockTime(ms));
+  stamp.dateTime = date.toISOString();
+  stamp.title = date.toLocaleString();
+  parent.append(stamp);
+}
+
 // Distinguish genuine namesakes without editing their titles, search text or context.
 function fhTitleLabels() {
   const groups=new Map(), labels=new Map();
@@ -104,8 +115,6 @@ async function fhUpdate(force=false){
     }
     if(state!==fhLast || sid!==view.session)return;
     const data=state.data,active=data.agents.filter(a=>a.status==='running').length;
-    const hint=document.querySelector('.fh-overview-agents .overview-hint');
-    if(hint)hint.textContent=active?`${active} в работе`:String(data.agents.length);
     if(fhLauncher){fhLauncher.classList.toggle('fh-busy',!!active);fhLauncher.setAttribute('aria-label',`Агенты: ${data.agents.length}, в работе: ${active}`);}
     if(fhCurrent())fhOpen.render(data,active);
     if(fhPopup?.isConnected)fhRenderPreview(data,active);
@@ -123,7 +132,6 @@ async function fhUpdate(force=false){
     }
   }
 }
-function fhCountAgents(){void fhUpdate();}
 function fhAgents(){
   fhDismiss();
   const sid=view.session,host=el('section','fh-agents');
@@ -257,7 +265,7 @@ function fhPreview(trigger){
     fhPosition();void fhUpdate();
   },125);
 }
-const fhTriggers='.fh-launch,.workspace-menu,.fh-overview-agents,.drawer-tabs [data-panel="agents"]';
+const fhTriggers='.fh-launch,.drawer-tabs [data-panel="agents"]';
 function fhTrigger(event){return event.target.closest?.(fhTriggers);}
 document.addEventListener('pointerover',e=>{
   const b=fhTrigger(e);if(!b||b.contains(e.relatedTarget)||e.pointerType==='touch')return;

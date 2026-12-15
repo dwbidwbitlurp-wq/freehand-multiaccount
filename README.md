@@ -96,9 +96,10 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 ### Sound, context and recovery
 
 - Studio distinguishes loading, a failed profile lookup (retry with F5), and a search with no matches.
+- Local timestamps appear under sent messages and beside stops and errors. Hover for the full date and seconds. Workspace overview keeps its native Freehand menu.
 - The header ring opens **last request** usage, model window and estimated remaining tokens. A dash means no estimate yet. Input may shrink when a long conversation is passed to the model in condensed form. In Shared mode reopen the same chat, not a new one with a similar title.
 - The speaker toggles notifications for the open chat. Its arrow opens volume and helper notifications independently of context. No preview sound is played. Browser audio needs an initial interaction on the page. Manual stops are silent.
-- Hover over workspace overview or agents for up to four jobs in the current chat, active first. In the drawer, expand the token count for statistics, or open the report for the answer. Only the launching profile can stop a job.
+- Hover over the dedicated agents button for up to four jobs in the current chat, active first. In the drawer, expand the token count for statistics, or open the report for the answer. Only the launching profile can stop a job.
 - With an empty composer, **Продолжить безопасно** appears after a failed or usage-limited turn. It sends a new message asking the model to verify work before continuing, not an automatic replay of the prior command. It cannot roll back side effects; verify important actions yourself.
 - In Shared mode, **Продолжить здесь** asks for confirmation to interrupt an active turn in another updated web slot. It waits for a matching release, the writer lock and the source helpers before submitting a new turn. Unavailable peers, queued messages and unconfirmed stops prevent takeover. Independent background programs and completed operations are not rolled back. Start typing to restore the normal send control.
 
@@ -127,7 +128,7 @@ Open the slots again. Shared mode imports previous interactive chats once, prese
 ### Helpers
 
 - Ask normally, or type `/agent Review the project without editing files` in a Freehand chat. The model can also discover `fh-agent --help` through its existing Bash tool. The extension adds a one-line hint, not a workflow.
-- Hover over the branch icon or the workspace overview in the upper right for a quick view. Click **Субагенты** to inspect tasks, public steps, model, effort, duration, calls, token counts and results. Only the launching profile can stop its own active helpers. The panel labels are in Russian.
+- Hover over the branch icon in the upper right for a quick view. Click the icon to inspect tasks, public steps, model, effort, duration, calls, token counts and results. Only the launching profile can stop its own active helpers. The panel labels are in Russian.
 - Helpers share the project files, permissions and usage limits of the launching slot. They have separate contexts and do not receive the whole parent chat. Avoid overlapping edits. No model is called just to synchronize history.
 
 **Compatibility:** the extension uses internal interfaces of `freehand-ai==0.1.5` installed via `uv` (Python 3.12). Clean installs select that version; existing installations are not downgraded. If running a different version, use `-ChatMode Isolated`. The manager does not modify the installed Freehand package. Reinstalling with `-ChatMode Isolated` disables the extension without deleting the shared store. Restart servers after mode changes.
