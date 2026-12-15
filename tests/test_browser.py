@@ -69,8 +69,8 @@ with (
             {"role": "user", "content": "TEST_QUESTION"},
             {"role": "assistant", "content": "TEST_REPLY"},
         ]
-        agent.journal("user", text="TEST_QUESTION")
-        agent.journal("assistant", text="TEST_REPLY")
+        agent.journal("user", text="TEST_QUESTION", ts=1700000000)
+        agent.journal("assistant", text="TEST_REPLY", ts=1700000004)
         agent.meta.update(turn=1, status="idle")
         agent.save_transcript()
         agent.save_meta()
@@ -83,7 +83,8 @@ with (
     other.start()
     with other._session_lock():
         other.items = [{"role": "user", "content": "OTHER_QUESTION"}]
-        other.journal("user", text="OTHER_QUESTION")
+        other.journal("user", text="OTHER_QUESTION", ts=1700000010)
+        other.journal("interrupt", ts=1700000020)
         other.meta.update(turn=1, status="idle")
         other.save_transcript()
         other.save_meta()
@@ -128,6 +129,11 @@ window.addEventListener('load',async()=>{
   if(step===0 && pinned && document.querySelectorAll('#sessions .fh-name-tag').length===2 &&
       document.querySelectorAll('#sessions [data-menu^="session:"]').length===2){pinned.click();step++;}
   else if(step===1 && view.session && btn && !btn.hidden && q('.fh-context') && view.state?.id===view.session){
+    const stamp=q('#log .you time.fh-event-time');
+    if (!stamp || stamp.dateTime!==new Date(1700000000000).toISOString() ||
+        stamp.textContent!==clockTime(1700000000000) || !stamp.title || getComputedStyle(stamp.parentNode).opacity!=='1' ||
+        !q('#log .you .back') || q('#log .you .text').textContent!=='TEST_QUESTION' ||
+        document.querySelectorAll('#log .say .foot time').length!==1)return;
     const old=view.state;
     setState({...old,context_tokens:121000,context_window:200000,fh_action:{kind:'resume',revision:'synthetic'}});
     q('.fh-context').click();
@@ -154,8 +160,14 @@ window.addEventListener('load',async()=>{
   else if(step===4 && mini?.textContent.includes('Повторить')){mini.querySelector('button').click();step++;}
   else if(step===5 && row && mini.textContent.includes('demo')){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));step++;}
   else if(step===6 && !mini){pointer(menu,'pointerover');step++;}
-  else if(step===7 && row){pointer(menu,'pointerdown');menu.click();step++;}
-  else if(step===8 && q('.fh-overview-agents')){q('.fh-overview-agents').click();step++;}
+  else if(step===7){
+    if(mini || fhPending || fhTrigger({target:menu}))return;
+    pointer(menu,'pointerdown');menu.click();step++;
+  }
+  else if(step===8 && q('.workspace-overview .overview-terminal')){
+    if(mini || q('.fh-overview-agents') || q('.workspace-overview').textContent.includes('Субагенты'))return;
+    closeMenus();btn.click();step++;
+  }
   else if(step===9 && q('.fh-job .fh-report')){
     if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1)return;
     const summary=q('.fh-job summary');summary.click();summary.focus();
@@ -174,8 +186,17 @@ window.addEventListener('load',async()=>{
     realState=view.session;next.click();step++;
   } else if(step===11 && view.session && view.state?.id===view.session && view.session!==realState){
     if(mini || btn.classList.contains('fh-busy') || q('.fh-context').dataset.level!=='unknown')return;
+    if(q('#log .receipt time')?.dateTime!==new Date(1700000020000).toISOString())return;
     btn.click();step++;
   } else if(step===12 && q('.fh-empty') && !q('.fh-job') && !q('.fh-agents').textContent.includes('CHECK_TASK')){
+    const now=Date.now();
+    showEvent({type:'user',text:'LIVE_TEST',n:1});
+    showEvent({type:'turn_end',status:'interrupted',summary:''});
+    const times=document.querySelectorAll('#log .fh-event-time');
+    if(times.length!==4 || Date.parse(times[2].dateTime)<now || !times[3].closest('.receipt'))return;
+    drawHistory([{type:'user',text:'NO_TIME',n:0},{type:'turn_end',status:'error',summary:'DEMO',at:1700000030}],false);
+    if(q('#log .you time') || q('#log .receipt.err time')?.dateTime!==new Date(1700000030000).toISOString() ||
+       !q('#log .receipt .again'))return;
     clearInterval(check);document.body.dataset.test='ok';return;
   }
   document.body.dataset.test=String(step);
@@ -233,7 +254,7 @@ window.addEventListener('load',async()=>{
             print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
             raise AssertionError("Chrome interaction failed")
         print(
-            "PASS: Chrome: separate controls, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
+            "PASS: Chrome: message and stop times, native overview, separate controls, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
         )
     finally:
         httpd.shutdown()

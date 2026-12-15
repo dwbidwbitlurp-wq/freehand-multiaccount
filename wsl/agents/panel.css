@@ -95,3 +95,11 @@ dialog.fh-agent-dialog {width:min(580px,calc(100vw - 32px)); border-radius:18px}
 }
 @keyframes fh-arrive{from{opacity:0; transform:translateY(-3px)}to{opacity:1; transform:none}}
 @keyframes fh-signal{50%{opacity:.42}}
+
+/* Keep copy and rewind on hover; reserve no extra space under messages. */
+.fh-event-time {color:var(--faint);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
+.you > .acts:has(> .fh-event-time) {opacity:1;align-items:center}
+.you > .acts > .fh-event-time {margin-left:5px}
+@media (hover:hover) {
+  .you:not(:hover) > .acts:has(> .fh-event-time):not(:focus-within) > .act {opacity:0}
+}

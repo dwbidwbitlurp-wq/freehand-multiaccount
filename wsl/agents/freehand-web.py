@@ -179,6 +179,17 @@ def web(pending, common):
         "for (const s of sessions.slice(0, count)) box.append(sessionRow(s, when(s.updated)));",
         "for (const s of sessions.slice(0, count)) if (!s.pinned || !view.overview?.pinned?.some(p=>p.id===s.id)) box.append(sessionRow(s, when(s.updated)));",
     )
+    # Reuse the native answer clock. Historical stops and live turn endings
+    # are rendered by different branches in Freehand 0.1.5.
+    marker = '      mine.dataset.at = view.clock;'
+    app = inject(app, marker, marker + '\n      fhEventTime(mine.querySelector(".acts"), ev);')
+    app = inject(
+        app,
+        '      add(el("div", "receipt", "Stopped"));',
+        '      fhEventTime(add(el("div", "receipt", "Stopped")), ev);',
+    )
+    marker = '        if (ev.status === "error" && view.asked) {'
+    app = inject(app, marker, '        fhEventTime(receipt, ev);\n' + marker)
     app += "\n" + (ROOT / "panel.js").read_text().replace("FH_ACTIVE_SLOT", str(slot())).replace(
         "FH_CHAT_LABEL", "Общие" if common else "Личные"
     )
@@ -193,18 +204,6 @@ def web(pending, common):
         panels,
         '$("more").after(workspaceButton, panelToggle);',
         '$("more").after(workspaceButton, panelToggle); fhMount(panelToggle);',
-    )
-    anchor = '      overviewRow(tr("Files", "文件"), () => openPanel("files"), "file"),'
-    panels = inject(
-        panels,
-        anchor,
-        anchor
-        + """\n      ...(view.session ? [overviewRow("Субагенты", () => openPanel("agents"), "branch", "", "fh-overview-agents")] : []),""",
-    )
-    panels = inject(
-        panels,
-        "    drawChangeCount();\n    const quickButton",
-        "    drawChangeCount();\n    if (view.session) fhCountAgents();\n    const quickButton",
     )
     panels = inject(
         panels, 'const TABS = [["changes",', 'const TABS = [["agents", "Агенты", "Агенты"], ["changes",'
