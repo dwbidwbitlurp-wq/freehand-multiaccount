@@ -214,6 +214,13 @@ def web(pending, common):
         '    keep("freehand.panelTab", key);\n    if (key === "agents") return fhAgents();',
     )
     panels = inject(panels, "const shows = { changes:", "const shows = { agents: Boolean(sid), changes:")
+    # Use the native menu's focus, sizing and keyboard navigation.
+    marker = '    ], "workspace-overview");'
+    panels = inject(
+        panels, marker,
+        '      ...(view.session ? ["-", "Агенты", fhOverviewRow()] : []),\n' + marker
+        + '\n    if (document.querySelector(".fh-overview-agents")) void fhUpdate();',
+    )
     for key, text in [("/app.js", app), ("/panels.js", panels)]:
         files[key] = (text.encode(), files[key][1])
     files["/panels.css"] = (
@@ -238,6 +245,14 @@ def web(pending, common):
         fast_history.install()
     except (KeyError, ValueError, RuntimeError) as err:
         print("FH Menu: using the original history renderer:", err, file=sys.stderr)
+
+    if common:
+        import seen_sync
+
+        try:
+            seen_sync.install(server)
+        except (KeyError, ValueError, RuntimeError) as err:
+            print("FH Menu: using local read markers:", err, file=sys.stderr)
 
 
 def enable(browser=True):

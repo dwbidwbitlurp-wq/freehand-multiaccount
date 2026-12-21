@@ -83,6 +83,11 @@ SCENARIO = r"""
   end('error',4); await tick(5000); assert.equal(notes.length,0);
   end('context_full',5); await tick(5000); assert.deepEqual(notes.splice(0),[523,698,587]);
   end('replied',6); await tick(5000); assert.deepEqual(notes.splice(0),[440,659]);
+  assert.equal(localStorage.prefs.volume,80); assert.equal(localStorage.prefs.helpers,false);
+  view.state.busy = true; state(); await tick(4000); assert.equal(calls,0);
+  view.state.busy = false; state();
+  const helpers = shown.children[2].children[0];
+  assert.equal(helpers.checked,false); helpers.onchange(); assert.equal(localStorage.prefs.helpers,true);
   const job = {name:'test',slot:1,started:123,status:'running'};
   jobs = [job,{...job,name:'old',status:'done'}];
   view.state.busy = true; state(); state(); await tick(); assert.equal(calls,1);

@@ -12,7 +12,7 @@ Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT p
 
 ![Freehand Studio chat with the agent panel open, using demo data](docs/studio-chat.png)
 
-Click the **model name** in the composer to change reasoning effort. Click the name again inside the popover to search models and manage favorites, or type `/model` to open the catalog directly.
+Click the **model name** in the composer to change reasoning effort. Click a stop or drag along the scale. Dragging previews levels and commits once on release. Click the name again inside the popover to search models and manage favorites, or type `/model` to open the catalog directly.
 
 ![Quick effort picker, Persistent mode and searchable catalog](docs/studio-models.png)
 
@@ -23,7 +23,7 @@ For GPT-6.3 Astra on the direct OpenAI Responses API, **∞** enables [Persisten
 
 ![New chat with project picker and composer](docs/studio-start.png)
 
-Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier or Dusk. Each palette follows your light, dark or system theme. The web UI extension targets Freehand 0.1.5. Restart the profile’s web server after updating, once active tasks finish.
+Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier or Dusk. Each palette follows your light, dark or system theme. **Winter lights** adds a garland and snowflakes at the edges. **Auto** runs from December 1 through January 14; choose **On** or **Off** to override it. The web UI extension targets Freehand 0.1.5. Restart the profile’s web server after updating, once active tasks finish.
 
 </details>
 
@@ -121,10 +121,12 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 ### Sound, context and recovery
 
 - Studio distinguishes loading, a failed profile lookup (retry with F5), and a search with no matches.
-- Local timestamps appear under sent messages and beside stops and errors. Hover for the full date and seconds. Workspace overview keeps its native Freehand menu.
+- Hover a message or focus its controls with Tab to reveal the time and actions. The space is reserved so the chat stays in place.
+- **Shared** profiles share read receipts in `~/.freehand-shared/seen.sqlite3`, separate from chat history. To import older read marks, reopen the updated UI in the profile where you read the chat. Agents and Isolated remain private.
+- When **ChatGPT plan** reports quota windows, the web chat requests fresh limits every 30 seconds without hovering. Sleeping tabs may be delayed. Without quota data there is no background polling.
 - The header ring opens **last request** usage, model window and estimated remaining tokens. A dash means no estimate yet. Input may shrink when a long conversation is passed to the model in condensed form. In Shared mode reopen the same chat, not a new one with a similar title.
-- The speaker toggles notifications for the open chat. Its arrow opens volume and helper notifications independently of context. No preview sound is played. Browser audio needs an initial interaction on the page. Manual stops are silent.
-- Hover over the dedicated agents button for up to four jobs in the current chat, active first. In the drawer, expand the token count for statistics, or open the report for the answer. Only the launching profile can stop a job.
+- The speaker toggles notifications for the open chat. Its arrow opens volume and helper notifications independently of context. Defaults are 80% volume and helper notifications off. Saved preferences take precedence. Browser audio needs an initial interaction on the page. Manual stops are silent.
+- Hover over the dedicated agents button for up to four jobs in the current chat, active first. Workspace overview shows job counts by status. The drawer shows model and effort; “настройка” identifies an unconfirmed setting rather than a request parameter. Select a job for the report or expand its token count for statistics. Only the launching profile can stop a job.
 - With an empty composer, **Продолжить безопасно** appears after a failed or usage-limited turn. It sends a new message asking the model to verify work before continuing, not an automatic replay of the prior command. It cannot roll back side effects; verify important actions yourself.
 - In Shared mode, **Продолжить здесь** asks for confirmation to interrupt an active turn in another updated web slot. It waits for a matching release, the writer lock and the source helpers before submitting a new turn. Unavailable peers, queued messages and unconfirmed stops prevent takeover. Independent background programs and completed operations are not rolled back. Start typing to restore the normal send control.
 

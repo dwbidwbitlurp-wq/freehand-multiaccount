@@ -116,12 +116,59 @@ def install():
                      b'  box.append(el("h2", "welcome-title welcome-tagline", "What should we build?"));\n')
     # Reuse the browser's existing appearance preferences and keyboard controls.
     anchor = b'    document.documentElement.dataset.density = prefs.density;'
-    workbench = replace(workbench, anchor, None, anchor + b'\n    document.documentElement.dataset.studio = prefs.studio || "graphite";')
+    workbench = replace(workbench, anchor, None, anchor + b'''
+    document.documentElement.dataset.studio = prefs.studio || "graphite";
+    const today = new Date();
+    const winter = today.getMonth() === 11 || (today.getMonth() === 0 && today.getDate() <= 14);
+    document.documentElement.toggleAttribute("data-winter", prefs.winter === "on" ||
+      ((prefs.winter || "auto") === "auto" && winter));''')
     anchor = b'        card(tr("Density",'
     workbench = replace(workbench, anchor, None, b'''        card("Freehand Studio", "Palette", Object.assign(seg(
           [["graphite", "Graphite"], ["glacier", "Glacier"], ["dusk", "Dusk"]], prefs.studio || "graphite",
           v => { change("studio", v); open("appearance"); }), {className: "seg studio-palette"})),
+        card("Winter lights", "Auto: Dec 1 - Jan 14", seg(
+          [["auto", "Auto"], ["on", "On"], ["off", "Off"]], prefs.winter || "auto",
+          v => { change("winter", v); open("appearance"); })),
 ''' + anchor)
+
+    # Reuse the plan reader (GET, fresh=1 bypasses its 60s cache). The timer
+    # exists only for a plan that actually returned quota windows.
+    script = replace(script, b'async function drawService(', b'function drawModel() {', b'''
+let studioQuotaTimer;
+async function drawService(name, fresh = false) {
+  const changed = name !== serviceLimits.name;
+  if (changed) {
+    clearTimeout(studioQuotaTimer);
+    Object.assign(serviceLimits, { name, item: null, at: 0 });
+  }
+  paintService();
+  if (!name || serviceLimits.asking || !(changed || (fresh && Date.now() - serviceLimits.at >= 30000))) return;
+  clearTimeout(studioQuotaTimer);
+  serviceLimits.asking = true;
+  serviceLimits.at = Date.now();
+  try {
+    const found = await api("/api/workbench/limits" + (fresh ? "?fresh=1" : ""));
+    if (name !== serviceLimits.name) return;
+    serviceLimits.item = (found.items || []).find(item => item.service === name) || null;
+    paintService();
+  } catch { /* retain the last confirmed value across a connection hiccup */ }
+  finally {
+    serviceLimits.asking = false;
+    const {name: current, item, at} = serviceLimits;
+    if (name !== current) {
+      if (current) void drawService(current, true);
+    } else if (name === "ChatGPT plan" && item?.state === "ok" && item.windows?.length) {
+      studioQuotaTimer = setTimeout(() => drawService(name, true), Math.max(1000, 30000 - (Date.now() - at)));
+    }
+  }
+}
+
+''')
+    # Keep the two status messages, not the always-on keyboard cheat sheet.
+    script = replace(script, b'  const left = stopping ?', b'\n}', b'''  const left = stopping ? "Stopping..."
+    : !busy && view.state?.elsewhere ? "Working in another Freehand window or terminal: followed here as it goes" : "";
+  $("hint").hidden = !left;
+  $("hint").textContent = left;''')
 
     # Don't silently upgrade an old, time-limited draft to a full Persistent turn.
     anchor = b'view.next = recall("next", null);'

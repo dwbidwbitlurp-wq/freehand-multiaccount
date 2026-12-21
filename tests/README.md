@@ -19,6 +19,8 @@ python3 tests/test_reset.py
 python3 tests/test_reopen.py
 python3 tests/test_agents.py
 "$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python" -B tests/test_history.py
+"$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python" -B tests/test_studio.py
+"$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python" -B tests/test_seen_sync.py
 "$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python" -B tests/test_browser.py
 ```
 

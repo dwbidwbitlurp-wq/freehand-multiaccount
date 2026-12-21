@@ -1,12 +1,12 @@
 // Appended after panel.js. show(ev) forwards live events before Freehand renders them.
 const fhPulseEvent = (() => {
   const key = 'freehand.fhPulse.v1';
-  const prefs = {enabled:true, helpers:true, volume:35};
+  const prefs = {enabled:true, helpers:false, volume:80};
   try {
     const stored = JSON.parse(localStorage.getItem(key));
     if (stored) {
-      prefs.enabled = stored.enabled === true;
-      prefs.helpers = stored.helpers !== false;
+      if (typeof stored.enabled === 'boolean') prefs.enabled = stored.enabled;
+      prefs.helpers = stored.helpers === true;
       if (Number.isInteger(stored.volume) && stored.volume > 0 && stored.volume <= 100) prefs.volume = stored.volume;
     }
   } catch {} // Private windows can deny storage.

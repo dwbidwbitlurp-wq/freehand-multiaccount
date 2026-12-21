@@ -11,52 +11,51 @@
 .fh-agents,.fh-preview,.fh-agent-dialog {
   font:13px/1.5 var(--sans); color:var(--ink); text-align:left; overflow-wrap:anywhere;
   --fh-tint:color-mix(in srgb,var(--accent) 8%,transparent);
-  --fh-panel:color-mix(in srgb,var(--raised) 72%,var(--side));
 }
 .fh-agents {container-type:inline-size; min-width:0}
-.fh-heading,.fh-line,.fh-actions,.fh-more,.fh-step,.fh-report,.fh-stop,.fh-mini-info,.fh-stats summary {
+.fh-heading,.fh-line,.fh-actions,.fh-more,.fh-stop,.fh-stats summary {
   display:flex; align-items:center; gap:8px; min-width:0;
 }
-.fh-heading,.fh-actions,.fh-more,.fh-line,.fh-mini-info {justify-content:space-between}
-.fh-heading {margin:2px 1px 16px}
+.fh-heading,.fh-actions,.fh-more,.fh-line {justify-content:space-between}
+.fh-heading {margin:0 6px 5px}
 .fh-heading h3 {font-size:16px; letter-spacing:-.32px; font-weight:600; margin:0 0 2px}
-.fh-note,.fh-help,.fh-duration,.fh-params,.fh-mini-info {font-size:12px; color:var(--muted); line-height:1.55}
-.fh-note,.fh-duration,.fh-mini-info,.fh-stats {font-variant-numeric:tabular-nums}
+.fh-note,.fh-help,.fh-duration,.fh-params {font-size:12px; color:var(--muted); line-height:1.55}
+.fh-note,.fh-duration,.fh-stats {font-variant-numeric:tabular-nums}
 .fh-duration {white-space:nowrap; flex:none}
 .fh-refresh {border:1px solid var(--hair); border-radius:50%; width:30px; height:30px}
-.fh-refresh .i,.fh-report .i,.fh-stop .i,.fh-more .i,.fh-step .i,.fh-stats .i {width:15px; height:15px; flex:none}
+.fh-refresh .i,.fh-stop .i,.fh-more .i,.fh-stats .i {width:15px; height:15px; flex:none}
 .fh-name {display:block; margin:0; min-width:0; font:600 14px/1.45 var(--sans); letter-spacing:-.16px}
-.fh-line .fh-name,.fh-mini-task,.fh-mini-info>span:first-child {white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+.fh-line .fh-name,.fh-mini-task,.fh-model {white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
 .fh-status {display:inline-flex; flex:none; align-items:center; gap:6px; font:550 11.5px/1.55 var(--sans); color:var(--tone,var(--muted))}
 .fh-status::before {content:''; width:6px; height:6px; border-radius:50%; background:currentColor}
 .fh-status[data-state=running] {--tone:var(--accent)}
 .fh-status[data-state=running]::before {box-shadow:0 0 0 3px var(--fh-tint)}
 .fh-status[data-state=done] {--tone:var(--ok)}
 .fh-status[data-state=error] {--tone:var(--red)}
-.fh-list {display:grid; grid-template-columns:minmax(0,1fr); gap:12px}
-.fh-job {border:1px solid var(--hair); background:var(--fh-panel); border-radius:15px; padding:14px 16px 10px; min-width:0}
-.fh-job[data-status=running] {border-color:color-mix(in srgb,var(--accent) 38%,var(--hair))}
-.fh-job>.fh-name {margin:9px 0 4px; font-size:15px}
-.fh-params {display:flex; align-items:center; gap:4px 7px; flex-wrap:wrap; font-size:11.5px; margin-top:4px}
-.fh-model {min-width:0; color:var(--soft)}
-.fh-slot::after {content:'·'; margin-left:7px}
-.fh-effort {font-size:11px; color:var(--soft); background:var(--fill); padding:1px 6px; border-radius:5px}
-.fh-task {margin:12px 0; color:var(--soft); line-height:1.55}
-.fh-step {align-items:flex-start; font-size:12px; background:var(--fh-tint); border-radius:9px; padding:8px 10px; margin-bottom:12px}
-.fh-step .i {color:var(--accent); margin-top:2px}
-.fh-stats {margin:0 0 9px; color:var(--muted); font-size:12px}
+.fh-list {display:grid; grid-template-columns:minmax(0,1fr); gap:3px}
+.fh-job {min-width:0; border-radius:12px; padding-bottom:4px}
+.fh-job:hover,.fh-job:focus-within {background:var(--hover)}
+.fh-report,.fh-mini-row {display:grid; grid-template-columns:24px minmax(0,1fr); gap:3px 10px; align-items:center;
+  width:100%; padding:9px 10px 1px; text-align:left; color:var(--ink); font:13px/1.5 var(--sans); cursor:pointer; border-radius:11px}
+.fh-report .fh-line,.fh-mini-row .fh-line {grid-column:2}
+.fh-report .fh-name,.fh-mini-row .fh-name {margin-right:auto; font-size:13px}
+.fh-mini-task {grid-column:2; display:block; color:var(--muted); font-size:12.5px}
+.fh-params {grid-column:2; display:flex; align-items:center; gap:3px 6px; flex-wrap:wrap; font-size:11.5px}
+.fh-model {min-width:0; max-width:100%; color:var(--soft)}
+.fh-slot::after {content:'·'; margin-left:6px}
+.fh-effort {font-size:11px; color:var(--soft); background:var(--fill); padding:0 5px; border-radius:5px}
+.fh-stats {color:var(--muted); font-size:11.5px; flex:1; min-width:110px}
 .fh-stats summary {width:fit-content; list-style:none; cursor:pointer; padding:3px 0; gap:4px; border-radius:4px}
 .fh-stats summary::-webkit-details-marker {display:none}
 .fh-stats summary:hover {color:var(--ink)}
 .fh-stats[open] summary .i {transform:rotate(90deg)}
 .fh-metrics {display:grid; grid-template-columns:1fr auto; gap:4px 12px; margin:7px 0 12px 19px}
 .fh-metrics dd {margin:0; text-align:right; font-weight:550; color:var(--soft)}
-.fh-actions {border-top:1px solid var(--hair); padding-top:8px; flex-wrap:wrap; gap:3px}
+.fh-actions {padding:0 12px 0 40px; flex-wrap:wrap; gap:3px}
 .fh-actions button,.fh-more {border-radius:8px; padding:7px 8px; font:550 12px/1.35 var(--sans); cursor:pointer}
-.fh-report {color:var(--accent); gap:5px; margin-left:-8px}
 .fh-stop {color:var(--red); gap:4px; margin-right:-8px}
 .fh-stop:hover {background:color-mix(in srgb,var(--red) 8%,transparent)}
-.fh-report:hover,.fh-more:hover {background:var(--fh-tint)}
+.fh-more:hover {background:var(--fh-tint)}
 .fh-empty {padding:28px 15px; text-align:center; border:1px dashed var(--hair); border-radius:14px; color:var(--muted)}
 .fh-empty strong {display:block; color:var(--ink); font-weight:600; margin-top:10px; font-size:14px}
 .fh-empty>.i {height:30px; width:30px; color:var(--accent)}
@@ -77,16 +76,21 @@ dialog.fh-agent-dialog {width:min(580px,calc(100vw - 32px)); border-radius:18px}
   border:1px solid var(--hair); border-radius:17px; padding:6px;
 }
 .fh-preview>.fh-line {padding:9px 10px 11px; flex:none; margin:0 0 3px; border-bottom:1px solid var(--hair)}
-.fh-preview .fh-note,.fh-mini-info,.fh-mini-info .fh-duration {font-size:11.5px}
+.fh-preview .fh-note,.fh-preview .fh-duration {font-size:11.5px}
 .fh-mini-list {overflow:auto; min-height:0; overscroll-behavior:contain; margin-bottom:3px}
-.fh-mini-row {display:grid; grid-template-columns:minmax(0,1fr); gap:4px; width:100%; padding:10px 11px; border-radius:10px; text-align:left; color:var(--ink); font-size:12px; line-height:1.45; cursor:pointer}
+.fh-mini-row {padding-bottom:10px}
 .fh-mini-row:hover,.fh-mini-row:focus-visible {background:var(--hover); outline-offset:-2px}
-.fh-mini-row .fh-name {font-size:13px}
 .fh-mini-row .fh-status {font-size:11px}
-.fh-mini-task {color:var(--soft)}
+.fh-flower {grid-row:1/3; width:21px; height:21px; flex:none; position:relative;
+  background:repeating-conic-gradient(currentColor 0deg 32deg,transparent 36deg 45deg); border-radius:50%;
+  clip-path:polygon(50% 7%,71% 0,80% 19%,100% 29%,93% 50%,100% 71%,81% 80%,71% 100%,50% 93%,29% 100%,20% 81%,0 71%,7% 50%,0 29%,19% 20%,29% 0)}
+.fh-flower::after {content:''; position:absolute; inset:27%; border-radius:50%; background:currentColor; box-shadow:inset 0 0 0 2px #0004}
+.workspace-overview .fh-overview-agents .menu-label {display:flex; align-items:center; gap:5px; color:var(--soft); min-width:0}
+.fh-overview-agents .menu-label>span:last-child {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.fh-overview-agents .fh-flower {width:15px; height:15px}
 .fh-more {color:var(--accent); background:var(--fill); padding:10px 11px; border-radius:11px; flex:none}
 .fh-help {padding:12px 10px; margin:0}
-@container (max-width:305px){.fh-job{padding:12px 12px 8px}.fh-actions button{font-size:11.5px}}
+@container (max-width:305px){.fh-report .fh-line{gap:5px;flex-wrap:wrap}.fh-actions button{font-size:11.5px}}
 @media (max-width:380px){.fh-profile{display:none}.head-tools{gap:0}}
 @media (prefers-reduced-motion:no-preference){
   .fh-preview {animation:fh-arrive .13s ease-out}
@@ -96,10 +100,5 @@ dialog.fh-agent-dialog {width:min(580px,calc(100vw - 32px)); border-radius:18px}
 @keyframes fh-arrive{from{opacity:0; transform:translateY(-3px)}to{opacity:1; transform:none}}
 @keyframes fh-signal{50%{opacity:.42}}
 
-/* Keep copy and rewind on hover; reserve no extra space under messages. */
 .fh-event-time {color:var(--faint);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
-.you > .acts:has(> .fh-event-time) {opacity:1;align-items:center}
 .you > .acts > .fh-event-time {margin-left:5px}
-@media (hover:hover) {
-  .you:not(:hover) > .acts:has(> .fh-event-time):not(:focus-within) > .act {opacity:0}
-}
