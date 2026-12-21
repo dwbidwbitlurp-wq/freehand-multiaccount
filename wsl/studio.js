@@ -1,0 +1,96 @@
+// The compact view doesn't fetch or render the catalog. The model name opens it.
+function studioEffort() {
+  syncModels();
+  const anchor = $("model");
+  if (toggleMenuClosed(anchor)) return;
+  const model = modelNow(), offered = effortsFor(model);
+  if (!offered.length) { pickModelAndEffort(); return; }
+  closeMenus();
+  view.menuFrom = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  const current = effortNow(), active = current === "persistent";
+  const pop = el("div", "pop studio-fast" + (active ? " studio-active" : ""));
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "Model and reasoning effort");
+  const button = (cls, title, action) => {
+    const b = el("button", cls);
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.addEventListener("click", action);
+    return b;
+  };
+  const glyph = path => {
+    const svg = icon("activity");
+    svg.firstElementChild.setAttribute("d", path);
+    return svg;
+  };
+  const label = effortName(current, offered);
+  const header = el("div", "studio-fast-head");
+  const name = button("studio-model-name", `Choose model · ${model}`, () => { closeMenus(); pickModelAndEffort(); });
+  const level = el("strong", "", label);
+  const sub = el("span", "studio-model-label");
+  sub.append(el("span", "", modelLabel(model)), icon("chev"));
+  name.append(level, sub);
+  header.append(glyph("M13 2 3 14h8l-1 8L21 9h-9z"), name);
+  const controls = el("div", "studio-controls"), rail = el("div", "studio-rail");
+  controls.setAttribute("role", "group");
+  controls.setAttribute("aria-label", "Reasoning effort");
+  controls.append(rail);
+  pop.append(header, controls);
+
+  // Keep the selected state visible after a single click, but never reopen a
+  // menu the user dismissed while Freehand was applying the change.
+  let applying = false;
+  const choose = async value => {
+    if (applying || model !== modelNow()) return;
+    if (value !== "persistent" && !active) {
+      closeMenus();
+      if (current !== value) await setEffort(value); else input.focus();
+      return;
+    }
+    applying = true;
+    await setEffort(value, false);
+    if (!pop.isConnected) return;
+    closeMenus();
+    if (model === modelNow() && effortNow() === value) studioEffort();
+  };
+  const fixed = offered.filter(e => e !== "persistent");
+  const previous = view.state?.studio_previous_effort || view.state?.reasoning_effort || view.overview?.reasoning_effort;
+  const restore = fixed.includes(previous) ? previous : fitEffort("high", fixed);
+  if (active && fixed.length) {
+    const reset = button("studio-reset", `Вернуть ${effortName(restore, fixed)}`, () => choose(restore));
+    reset.append(icon("rewind"));
+    header.append(reset);
+  }
+  for (const effort of fixed) {
+    const text = effortName(effort, fixed);
+    const dot = button("studio-dot", text, () => choose(effort));
+    dot.setAttribute("aria-pressed", String(effort === current));
+    dot.onpointerenter = dot.onfocus = () => { level.textContent = text; };
+    dot.onpointerleave = dot.onblur = () => { level.textContent = label; };
+    rail.append(dot);
+  }
+  if (offered.includes("persistent")) {
+    const infinity = button("persistent", active ? `Вернуть ${effortName(restore, fixed)}` : "Persistent", () => choose(active ? restore : "persistent"));
+    infinity.append(glyph("M12 12C9.5 9 8 7.5 6.5 7.5a4.5 4.5 0 0 0 0 9C8 16.5 9.5 15 12 12s4-4.5 5.5-4.5a4.5 4.5 0 0 1 0 9C16 16.5 14.5 15 12 12Z"));
+    infinity.setAttribute("aria-label", "Persistent");
+    infinity.setAttribute("aria-pressed", String(active));
+    controls.append(infinity);
+  }
+  controls.addEventListener("keydown", event => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const buttons = [...controls.querySelectorAll("button")], i = buttons.indexOf(event.target);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : i + (event.key === "ArrowRight" ? 1 : -1);
+    event.preventDefault();
+    buttons[next]?.focus();
+  });
+  document.body.append(pop);
+  const box = anchor.getBoundingClientRect();
+  const left = Math.max(8, Math.min((box.left + box.right - pop.offsetWidth) / 2, innerWidth - pop.offsetWidth - 8));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.max(8, Math.round(box.top - pop.offsetHeight - 7))}px`;
+  (controls.querySelector('[aria-pressed="true"]') || name).focus({ preventScroll: true });
+  watchMenu(pop, anchor);
+}

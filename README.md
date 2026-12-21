@@ -8,6 +8,25 @@ Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT p
 
 ![Freehand Studio in dark mode with synthetic profiles](studio-example.png)
 
+## Web chat
+
+![Freehand Studio chat with the agent panel open, using demo data](docs/studio-chat.png)
+
+Click the **model name** in the composer to change reasoning effort. Click the name again inside the popover to search models and manage favorites, or type `/model` to open the catalog directly.
+
+![Quick effort picker, Persistent mode and searchable catalog](docs/studio-models.png)
+
+For GPT-6.3 Astra on the direct OpenAI Responses API, **∞** enables [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) in this web chat. Click **∞** again or use the reset arrow to return to your previous effort. The API allows up to 24 hours per turn and token usage may increase. Studio does not run a local timer.
+
+<details>
+<summary>Start screen and appearance</summary>
+
+![New chat with project picker and composer](docs/studio-start.png)
+
+Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier or Dusk. Each palette follows your light, dark or system theme. The web UI extension targets Freehand 0.1.5. Restart the profile’s web server after updating, once active tasks finish.
+
+</details>
+
 <details>
 <summary>Features and profile isolation</summary>
 
