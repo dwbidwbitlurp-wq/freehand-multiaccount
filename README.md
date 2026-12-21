@@ -23,7 +23,7 @@ For GPT-6.3 Astra on the direct OpenAI Responses API, **∞** enables [Persisten
 
 ![New chat with project picker and composer](docs/studio-start.png)
 
-Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier or Dusk. Each palette follows your light, dark or system theme. **Winter lights** adds a strand of lights across the top of the window and drifting snow behind the conversation. The snow stays still if you prefer reduced motion in your system settings. **Auto** runs from December 1 through January 14; choose **On** or **Off** to override it. The web UI extension targets Freehand 0.1.5. Restart the profile’s web server after updating, once active tasks finish.
+Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier or Dusk. Each palette follows your light, dark or system theme. **Snowflakes** adds gently falling snow over a solid background. The snow stays still if you prefer reduced motion in your system settings. **Auto** runs from December 1 through January 14; choose **On** or **Off** to override it. The web UI extension targets Freehand 0.1.5. Restart the profile’s web server after updating, once active tasks finish.
 
 </details>
 
