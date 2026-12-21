@@ -132,7 +132,7 @@ main:has(> #log > .welcome) #dock { margin-bottom: 0; }
 }
 .timeline-mark:not(.group)::before, .timeline-mark[aria-current]:not(.group)::before { width: 6px; height: 2px; border-radius: 1px; }
 
-#dock { padding-bottom: 4px; }
+#dock { padding-bottom: 19px; }
 #dock::before { height: 12px; }
 main:has(> #log > .welcome) #dock::before { display: none; }
 #composer { background: var(--composer); border-radius: 21px; padding: 10px 7px 7px 12px; }
@@ -367,19 +367,21 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
   .studio-fast .studio-dot { flex-basis: 38px; }
 }
 
+.studio-sky { display: none; }
+
 /* Winter lights. One strand for the entire window, independent of the
    navigation, panels and chat scroll position. It never captures a click. */
 @media (forced-colors: none) {
   :root[data-winter] #app::after {
-    content: ''; position: fixed; inset: 0 0 auto; height: 24px; z-index: 16; pointer-events: none; opacity: .9;
+    content: ''; position: fixed; inset: 0 0 auto; height: 19px; z-index: 16; pointer-events: none; opacity: .81;
     background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='682' height='24'%3E\
       %3Cdefs%3E\
-      %3CradialGradient id='g'%3E%3Cstop stop-color='%23ffe5a8' stop-opacity='.8'/%3E%3Cstop offset='.24' stop-color='%23ffc166' stop-opacity='.31'/%3E%3Cstop offset='1' stop-color='%23ffc166' stop-opacity='0'/%3E%3C/radialGradient%3E\
-      %3CradialGradient id='b'%3E%3Cstop stop-color='%23c2faff' stop-opacity='.85'/%3E%3Cstop offset='.26' stop-color='%2382d7ff' stop-opacity='.33'/%3E%3Cstop offset='1' stop-color='%2382d7ff' stop-opacity='0'/%3E%3C/radialGradient%3E\
-      %3Cg id='warm'%3E%3Ccircle r='13' fill='url(%23g)'/%3E%3Ccircle r='1.55' fill='%23fff3cb'/%3E%3C/g%3E\
-      %3Cg id='cold'%3E%3Ccircle r='12' fill='url(%23b)'/%3E%3Ccircle r='1.45' fill='%23d7f7ff'/%3E%3C/g%3E\
+      %3CradialGradient id='g'%3E%3Cstop stop-color='%23ffdc95' stop-opacity='.35'/%3E%3Cstop offset='.36' stop-color='%23ffd38b' stop-opacity='.09'/%3E%3Cstop offset='1' stop-color='%23ffc166' stop-opacity='0'/%3E%3C/radialGradient%3E\
+      %3CradialGradient id='b'%3E%3Cstop stop-color='%23b8ecff' stop-opacity='.38'/%3E%3Cstop offset='.36' stop-color='%2382d7ff' stop-opacity='.1'/%3E%3Cstop offset='1' stop-color='%2382d7ff' stop-opacity='0'/%3E%3C/radialGradient%3E\
+      %3Cg id='warm'%3E%3Ccircle r='9' fill='url(%23g)'/%3E%3Ccircle r='1.25' fill='%23fff3cb'/%3E%3C/g%3E\
+      %3Cg id='cold'%3E%3Ccircle r='9' fill='url(%23b)'/%3E%3Ccircle r='1.18' fill='%23d7f7ff'/%3E%3C/g%3E\
       %3C/defs%3E\
-      %3Cpath fill='none' stroke='%23a8b8be' stroke-opacity='.38' stroke-width='.7' d='M0-6 Q112 21 224-6 Q326 17 428-6 Q555 23 682-6'/%3E\
+      %3Cpath fill='none' stroke='%23a8b8be' stroke-opacity='.26' stroke-width='.65' d='M0-6 Q112 21 224-6 Q326 17 428-6 Q555 23 682-6'/%3E\
       %3Cuse href='%23warm' x='33' y='1'/%3E%3Cuse href='%23cold' x='72' y='6' opacity='.53'/%3E%3Cuse href='%23warm' x='111' y='8'/%3E\
       %3Cuse href='%23warm' x='149' y='6' opacity='.4'/%3E%3Cuse href='%23cold' x='189' y='2'/%3E\
       %3Cuse href='%23cold' x='256' y='1' opacity='.6'/%3E%3Cuse href='%23warm' x='289' y='5'/%3E%3Cuse href='%23cold' x='327' y='6'/%3E\
@@ -390,21 +392,37 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
   }
   :root[data-winter] main {
     isolation: isolate; overflow: clip;
-    --frost: light-dark(#8ac6d941, #6ab7d42e);
-    --ice: light-dark(#a7bcf232, #5379ba21);
-    --gold: light-dark(#ffc06024, #edb87712);
+    --frost: light-dark(#8ac6d938, #6ab7d42b);
+    --ice: light-dark(#a7bcf22c, #5379ba1e);
+    --gold: light-dark(#ffc06015, #edb8770c);
     background:
-      radial-gradient(ellipse 62% 58% at 44% -9%, var(--frost), transparent),
-      radial-gradient(ellipse 48% 50% at 95% 11%, var(--gold), transparent),
+      radial-gradient(ellipse 65% 51% at 44% -5%, var(--frost), transparent),
+      radial-gradient(ellipse 43% 42% at 95% 8%, var(--gold), transparent),
       radial-gradient(ellipse 52% 36% at 7% 100%, var(--ice), transparent),
-      linear-gradient(135deg, var(--ice), transparent 48%), var(--bg);
+      linear-gradient(142deg, var(--ice), transparent 45%), var(--bg);
   }
-  :root[data-winter] #head { background: color-mix(in srgb, var(--side) 58%, transparent); }
-  :root[data-winter] #dock { background: transparent; }
+  :root[data-winter] :is(#head, #dock, #drawer > header) { background: transparent; }
+  :root[data-winter] :is(#log, #dock, #drawer-body) { border-color: color-mix(in srgb, var(--ink) 7%, transparent); }
   :root[data-winter] #dock::before { display: none; }
   :root[data-winter] .welcome-brand {
     background: linear-gradient(135deg, #88c4d5, #6d9bbf 70%, #e3bb6f); opacity: .95;
   }
+  /* Only these small, clipped SVGs change their links. Keep all decoration
+     behind the content and out of hit testing, including on touchscreens. */
+  :root[data-winter] .studio-sky {
+    display: block; position: absolute; inset: 50px 0 0; z-index: -1; pointer-events: none;
+    color: light-dark(#46738e, #a6d7f5); opacity: .46;
+  }
+  :root[data-winter] main:has(> #log > .welcome) .studio-sky { opacity: .92; }
+  .studio-sky svg {
+    position: absolute; width: clamp(96px, 12%, 190px); fill: none;
+    stroke: currentColor; stroke-width: .7; stroke-opacity: .16;
+  }
+  .studio-sky svg:first-child { left: 12%; top: 8%; --period: 21s; --phase: -5s; }
+  .studio-sky svg:nth-child(2) { right: 5%; top: 23%; width: clamp(90px, 15%, 225px); --period: 29s; --phase: -19s; }
+  .studio-sky svg:last-child { left: 23%; bottom: 18%; width: clamp(130px, 19%, 280px); --period: 25s; --phase: -32s; }
+  .studio-sky .stars { stroke-linecap: round; stroke-width: 2.5; stroke-opacity: .5; }
+  .studio-sky .alt { opacity: 0; }
   /* Static, distant stars and a single drifting snow sheet behind the UI.
      The travel distance is exactly one tile, so the loop has no jump. */
   :root[data-winter] main::before, :root[data-winter] main::after {
@@ -418,8 +436,8 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
       %3Cg id='light'%3E%3Ccircle r='5' fill='url(%23s)'/%3E%3Ccircle r='1.1' fill='%23ffefce'/%3E%3C/g%3E\
       %3Cpath id='star' d='M0-4 .6-.7 3 0 .6.7 0 4-.6.7-3 0-.6-.7Z' fill='%23ffe2b3'/%3E\
       %3C/defs%3E\
-      %3Cpath stroke='%2396cdec' stroke-opacity='.17' stroke-width='.65' fill='none' d='M126 118l46 27 13-40 24 66-37-26 13-40-59 13 M887 228l-56 21 35 46-58 64-26-5 M86 485l39-13 61 36 32 64-32-64 11-43'/%3E\
-      %3Cpath stroke='%23a4d7fc' stroke-opacity='.56' stroke-width='2.6' stroke-linecap='round' d='M126 118h0M172 145h0M185 105h0M209 171h0M887 228h0M866 295h0M808 359h0M125 472h0M186 508h0M218 572h0M197 465h0'/%3E\
+      %3Ctext x='42 96 164 259 353 458 542 604 717 785 909 840 926 654 380' y='215 303 68 152 251 106 168 51 166 252 170 314 473 462 488' fill='%239bc7e2' font-family='monospace' font-size='7' opacity='0.52'%3E1&lt;0{7}2[+3]:0&gt;9%3C/text%3E\
+      %3Ctext x='23 95 223 303 545 696 742 846 940' y='429 590 462 395 516 374 572 94 390' fill='%23b3c4d3' font-family='monospace' font-size='6' opacity='0.62'%3E{5]0/1}8[%3C/text%3E\
       %3Cpath stroke='%2399bdd6' stroke-opacity='.42' stroke-width='2' stroke-linecap='round' d='M82 281h0M890 542h0M106 352h0M670 24h0M725 215h0M287 326h0M448 534h0M560 131h0M622 125h0M489 38h0M417 248h0M102 229h0M51 121h0M717 449h0M365 59h0M272 197h0M96 572h0M598 496h0M493 633h0M296 491h0M650 373h0M885 604h0M408 506h0M551 421h0M346 445h0M935 393h0M775 124h0M817 632h0'/%3E\
       %3Cuse href='%23light' x='831' y='249'/%3E%3Cuse href='%23light' x='72' y='442' opacity='.8'/%3E%3Cuse href='%23light' x='288' y='567'/%3E\
       %3Cuse href='%23light' x='348' y='131' opacity='.56'/%3E%3Cuse href='%23light' x='833' y='470' opacity='.6'/%3E%3Cuse href='%23light' x='532' y='216' opacity='.47'/%3E\
@@ -446,6 +464,7 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
       %3Cuse href='%23spark' transform='translate(1283 184) rotate(34)' opacity='.82'/%3E%3Cuse href='%23flake' transform='translate(1371 361) scale(.75)' opacity='.7'/%3E\
       %3Cuse href='%23flake' transform='translate(1447 106) rotate(31)' opacity='.71'/%3E%3Cuse href='%23spark' transform='translate(1596 387) rotate(5)' opacity='.64'/%3E\
       %3Cuse href='%23spark' transform='translate(1664 256) scale(.67)' opacity='.5'/%3E%3Cuse href='%23flake' transform='translate(1762 136) rotate(36) scale(.8)' opacity='.78'/%3E\
+      %3Ctext x='88 208 298 390 531 678 761 827 917 984 1140 1223 1278 1408 1557 1720' y='53 175 376 114 328 89 215 51 281 180 399 162 320 64 208 371' fill='%23acd1ee' font-family='monospace' font-size='8' opacity='0.58'%3E0{}7[&gt;3:1]2&lt;4|0/%3C/text%3E\
       %3Cpath stroke='%23b5d9f7' stroke-width='1.7' stroke-opacity='0.66' stroke-linecap='round' d='M735 273h0M1094 206h0M1515 352h0M1355 376h0M860 321h0M1594 413h0M657 411h0M80 382h0M1533 170h0M687 119h0M1229 249h0M1700 55h0M1370 50h0M447 10h0M1786 413h0M1228 139h0M1162 121h0M1226 369h0M285 258h0M1731 106h0M1246 419h0M158 58h0M1173 52h0M829 159h0M1095 64h0M147 42h0M1625 284h0M1085 316h0M1597 393h0M340 155h0M208 88h0M1062 262h0M19 297h0M1779 383h0M354 88h0M1339 272h0M4 272h0M1457 133h0M26 403h0M780 252h0M648 190h0M511 197h0M1541 105h0M1380 41h0'/%3E\
       %3Cpath stroke='%23b6ccee' stroke-width='0.85' stroke-opacity='0.55' stroke-linecap='round' d='M171 206l1 2M533 270l-1 2M1681 288l-2 3M468 332l-1 2M862 163l-2 3M1487 3l1 3M1017 227l-2 3M129 213l-2 3M160 355l-2 3M54 375l-1 2M1404 365l-2 3M1761 56l1 2M531 222l-2 3M502 57l1 2M1098 21l1 2M373 91l-2 3M814 36l-2 3M828 35l1 3M668 348l-1 2M329 179l-2 3M462 412l1 3M164 263l-1 2M342 286l1 3M1065 29l-1 2M1448 96l-1 2M1167 164l-1 2M967 198l1 3M1277 281l1 2M341 271l-2 3M808 332l1 3M1288 239l-2 3'/%3E\
       %3C/svg%3E") center top;
@@ -453,7 +472,18 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
   :root[data-winter] main:has(> #log > .welcome)::before,
   :root[data-winter] main:has(> #log > .welcome)::after { opacity: .86; }
   @media (prefers-reduced-motion: no-preference) {
+    :root[data-winter] .studio-sky svg { animation: studio-drift var(--period) ease-in-out var(--phase) infinite alternate; }
+    :root[data-winter] .studio-sky .join { animation: studio-link calc(var(--period) / 2) ease-in-out var(--phase) infinite alternate; }
+    :root[data-winter] .studio-sky .alt { animation-direction: alternate-reverse; }
     :root[data-winter] main::after { animation: studio-snow 29s linear infinite; }
+  }
+  @keyframes studio-drift {
+    from { transform: translate(-12%, 5%) rotate(-9deg) scale(.93); }
+    to { transform: translate(9%, -8%) rotate(12deg) scale(1.04); }
+  }
+  @keyframes studio-link {
+    0%, 20% { opacity: 0; }
+    80%, 100% { opacity: 1; }
   }
   @keyframes studio-snow {
     0% { transform: translate(0, 0); }
