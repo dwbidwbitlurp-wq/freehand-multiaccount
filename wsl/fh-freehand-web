@@ -84,6 +84,13 @@ def main():
     extension = None
     if os.environ.get("FH_CHAT_MODE") in ("Shared", "Agents"):
         extension = Path.home() / ".local/share/fh-agents/freehand-web.py"
+    if sys.argv[1:2] == ["web"]:
+        studio = Path.home() / ".local/share/fh-studio/studio.py"
+        if studio.is_file():
+            try:
+                runpy.run_path(str(studio))["install"]()
+            except Exception as exc:
+                print("FH Studio: keeping the native web UI:", exc, file=sys.stderr)
     # Explicit JSON, daemon, or port arguments keep the upstream CLI semantics.
     if sys.argv[1:] != ["web"]:
         if extension:
