@@ -17,6 +17,8 @@
     Keep (default; Shared on a fresh install), Isolated, Agents or Shared.
     Shared enables agents and a common chat history for ALL FH Menu slots in this distro.
     Chat content, attachments, command results, archiving and deletion are shared.
+.PARAMETER ChromeMemorySaver
+    Request balanced Memory Saver once for FH Menu's Chrome, leaving existing preferences alone.
 .PARAMETER SkipWslBinaries
     Skip installing Freehand and Codex binaries inside WSL2 (updates scripts & config only).
 #>
@@ -27,7 +29,8 @@ param(
     [string]$BrowserExe = "",
     [switch]$SkipWslBinaries,
     [ValidateSet("Keep", "Isolated", "Agents", "Shared")]
-    [string]$ChatMode = "Keep"
+    [string]$ChatMode = "Keep",
+    [switch]$ChromeMemorySaver
 )
 
 $ErrorActionPreference = "Stop"
@@ -182,6 +185,15 @@ Write-Host "[4/5] Configuring WSL2 environment..." -ForegroundColor Cyan
 & wsl.exe -d $WslDistro -- sh -c "echo '$wslSetupB64' | base64 -d | sh"
 if ($LASTEXITCODE -ne 0) {
     throw "WSL2 setup failed with exit code $LASTEXITCODE."
+}
+
+# No changes to the user's regular browser, Windows or WSL configuration.
+if ($ChromeMemorySaver) {
+    if ([IO.Path]::GetFileName($BrowserExe) -eq 'chrome.exe') {
+        $pending = Join-Path $DataDir '.fh-memory-pending'
+        if (![IO.File]::Exists($pending)) { [IO.File]::Open($pending, 'CreateNew', 'Write').Dispose() }
+        Write-Host 'Balanced Chrome Memory Saver requested for the next clean start with an existing profile.'
+    } else { Write-Warning 'Memory Saver option skipped: requires Google Chrome.' }
 }
 
 # 5. Create Windows PATH CLI launchers in %USERPROFILE%\.local\bin

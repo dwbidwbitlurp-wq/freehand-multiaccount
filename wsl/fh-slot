@@ -66,6 +66,8 @@ fi
 
 case "$ACTION" in
     web)
+        export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX-2}"
+        export MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_-262144}"
         if [ -x "$py" ]; then exec "$py" "$HOME/.local/bin/fh-freehand-web" web "$@"; fi
         exec "$HOME/.local/bin/freehand" web "$@"
         ;;

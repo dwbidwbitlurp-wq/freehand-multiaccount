@@ -34,7 +34,7 @@ foreach ($name in $cmdPatterns) {
     if (Test-Path $p) { Remove-Item $p -Force }
 }
 
-foreach ($f in @("freehand-studio.ps1", "Freehand-Studio.cmd", "freehand-manager.ps1", "Freehand-Manager.cmd")) {
+foreach ($f in @("freehand-studio.ps1", "Freehand-Studio.cmd", "freehand-manager.ps1", "Freehand-Manager.cmd", ".fh-memory-pending")) {
     $p = Join-Path $DataDir $f
     if (Test-Path $p) { Remove-Item $p -Force }
 }

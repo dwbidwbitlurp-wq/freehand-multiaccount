@@ -94,7 +94,10 @@ const fhReport=guard(async(sid,a)=>{
 
 // One in-flight fetch per open chat. Never poll a closed panel or a hidden page.
 let fhLast,fhOpen,fhPopup,fhPending,fhLeave,fhAnchor,fhLauncher,fhTimer,fhFocusTimer;
-function fhCurrent(){return fhOpen?.node.isConnected && view.drawer==='agents' && fhOpen.sid===view.session;}
+function fhCurrent(){
+  if(fhOpen && !fhOpen.node.isConnected)fhOpen=null;
+  return !!fhOpen && view.drawer==='agents' && fhOpen.sid===view.session;
+}
 function fhLive(){return !!view.session && !document.hidden && (fhCurrent()||!!fhPopup?.isConnected);}
 function fhSchedule(){
   clearTimeout(fhTimer);
@@ -171,11 +174,10 @@ function fhAgents(){
     }
     node.append(stats,controls);return node;
   }
-  let previous;
   function render({agents,slot},active){
     note.textContent=agents.length?`Всего: ${agents.length}  ·  В работе: ${active}`:`Профиль #${slot}`;
-    const key=JSON.stringify(agents);if(key===previous)return;previous=key;
     if(!agents.length){
+      if(list.firstElementChild?.classList.contains('fh-empty'))return;
       const empty=el('div','fh-empty');empty.append(icon('branch'),el('strong','','В этом чате пока нет агентов'),el('p','','Напишите /agent и укажите задачу. Ход работы и ответ появятся здесь.'),el('code','','/agent Проверь проект'));
       list.replaceChildren(empty);return;
     }
@@ -183,8 +185,12 @@ function fhAgents(){
     const prior=new Map([...list.querySelectorAll('.fh-job')].map(n=>[n.dataset.key,n]));
     const nodes=agents.map(a=>{
       const id=fhJobKey(a),old=prior.get(id),model=JSON.stringify({...a,seconds:0});
-      if(old?.dataset.version===model){old.querySelector('.fh-duration').textContent=fhTime(a.seconds);return old;}
-      const n=card(a);n.dataset.key=id;n.dataset.version=model;
+      if(old?._fhVersion===model){
+        const time=old.querySelector('.fh-duration'),label=fhTime(a.seconds);
+        if(time.textContent!==label)time.textContent=label;
+        return old;
+      }
+      const n=card(a);n.dataset.key=id;n._fhVersion=model;
       if(old?.querySelector('details[open]'))n.querySelector('details').open=true;
       return n;
     });
@@ -296,7 +302,7 @@ addEventListener('freehand-state',()=>{
   if(fhLive())void fhUpdate();
 });
 function fhOnFocus(){
-  if(document.hidden){fhDismiss();clearTimeout(fhTimer);return;}
+  if(document.hidden){clearTimeout(fhFocusTimer);fhDismiss();clearTimeout(fhTimer);return;}
   if(!view.overview)return;
   clearTimeout(fhFocusTimer);fhFocusTimer=setTimeout(()=>{
     loadOverview().catch(()=>{});if(fhLive())void fhUpdate(true);
