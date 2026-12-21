@@ -108,6 +108,28 @@ def install():
         return source[:a] + replacement + source[b:]
 
     page = replace(page, b'<script src="/pen.js">', b'<div id="app">', b'')
+    # Small independent patches keep the changing links out of the scrollable log.
+    page = replace(page, b'<main>', None, b'''<main>
+    <div class="studio-sky" aria-hidden="true">
+      <svg viewBox="0 0 180 152">
+        <path d="M14 100 61 77 83 19 147 48 166 104"/>
+        <path class="join" d="M61 77 147 48 132 135 61 77"/>
+        <path class="join alt" d="M14 100 83 19 132 135 166 104"/>
+        <path class="stars" d="M14 100h0M61 77h0M83 19h0M147 48h0M166 104h0M132 135h0"/>
+      </svg>
+      <svg viewBox="0 0 200 234">
+        <path d="M183 12 159 80 78 131 93 210 21 164"/>
+        <path class="join" d="M159 80 43 41 78 131 21 164"/>
+        <path class="join alt" d="M43 41 21 164M78 131 168 168 93 210"/>
+        <path class="stars" d="M183 12h0M159 80h0M78 131h0M93 210h0M21 164h0M43 41h0M168 168h0"/>
+      </svg>
+      <svg viewBox="0 0 254 168">
+        <path d="M13 22 74 65 108 143M172 101 222 14 244 87"/>
+        <path class="join" d="M74 65 172 101 108 143M172 101 244 87"/>
+        <path class="join alt" d="M13 22 108 143 222 14M74 65 142 31 172 101"/>
+        <path class="stars" d="M13 22h0M74 65h0M108 143h0M172 101h0M222 14h0M244 87h0M142 31h0"/>
+      </svg>
+    </div>''')
     page = replace(page, b'<span class="logo">', b'<span class="brand-tools">',
                    b'<span class="logo">Freehand</span>\n      ')
     script = replace(script, b'  const brand = el("div", "welcome-brand");', b'  const ready = !view.overview',
