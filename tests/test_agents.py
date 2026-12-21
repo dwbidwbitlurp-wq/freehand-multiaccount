@@ -67,8 +67,10 @@ if __name__ == "__main__" and len(sys.argv) == 1:
             timeout=15,
         )
         assert (pkg / "fast_history.py").is_file()
+        assert (pkg / "seen_sync.py").is_file()
         install("Isolated")
         assert not (pkg / "fast_history.py").exists()
+        assert not (pkg / "seen_sync.py").exists()
         install()
         assert (
             not (bin / "fh-agent").is_symlink()

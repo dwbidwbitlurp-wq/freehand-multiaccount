@@ -43,6 +43,8 @@ with (
     from freehand import server, session
     from freehand.runtime.agent import Agent
 
+    runpy.run_path(str(root.parent / "studio.py"))["install"]()
+
     for n in (1, 2):
         folder = h / f".freehand-{n}"
         folder.mkdir(exist_ok=True)
@@ -132,9 +134,11 @@ window.addEventListener('load',async()=>{
   else if(step===1 && view.session && btn && !btn.hidden && q('.fh-context') && view.state?.id===view.session){
     const stamp=q('#log .you time.fh-event-time');
     if (!stamp || stamp.dateTime!==new Date(1700000000000).toISOString() ||
-        stamp.textContent!==clockTime(1700000000000) || !stamp.title || getComputedStyle(stamp.parentNode).opacity!=='1' ||
+        stamp.textContent!==clockTime(1700000000000) || !stamp.title || !q('#hint').hidden ||
         !q('#log .you .back') || q('#log .you .text').textContent!=='TEST_QUESTION' ||
         document.querySelectorAll('#log .say .foot time').length!==1)return;
+    if(matchMedia('(hover: hover) and (pointer: fine)').matches &&
+       [stamp.parentNode,q('#log .say .foot')].some(n=>getComputedStyle(n).opacity!=='0'))return;
     const old=view.state;
     setState({...old,context_tokens:121000,context_window:200000,fh_action:{kind:'resume',revision:'synthetic'}});
     q('.fh-context').click();
@@ -143,7 +147,8 @@ window.addEventListener('load',async()=>{
         !dialog.textContent.replace(/\s/g,'').includes('79000'))return;
     dialog.querySelector('.btn').click();q('.fh-sound-options').click();
     const sound=q('.fh-audio-dialog[open]');
-    if(!sound || sound.querySelectorAll('input').length!==3 || sound.querySelector('.fh-demos,.fh-track'))return;
+    if(!sound || sound.querySelectorAll('input').length!==3 || sound.querySelector('.fh-demos,.fh-track') ||
+        sound.querySelector('input[type=range]').value!=='80' || sound.querySelectorAll('input')[1].checked)return;
     sound.querySelector('.btn').click();
     if(!q('#send').hidden||q('#fh-recover').hidden||!q('#fh-recover').textContent.includes('безопасно'))return;
     q('#input').value='KEEP_DRAFT'; drawSendButton();
@@ -166,11 +171,14 @@ window.addEventListener('load',async()=>{
     pointer(menu,'pointerdown');menu.click();step++;
   }
   else if(step===8 && q('.workspace-overview .overview-terminal')){
-    if(mini || q('.fh-overview-agents') || q('.workspace-overview').textContent.includes('Субагенты'))return;
-    closeMenus();btn.click();step++;
+    const item=q('.workspace-overview .fh-overview-agents');
+    if(mini || !item?.querySelector('.fh-flower') || !item.textContent.includes('Готово · 1'))return;
+    if(!fhReceipts.get(view.session)?.[0])return;
+    item.click();step++;
   }
   else if(step===9 && q('.fh-job .fh-report')){
-    if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1)return;
+    if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1 || !q('.fh-job .fh-flower') ||
+        q('.fh-job .fh-model').textContent!=='mock-model' || q('.fh-job .fh-effort').textContent!=='Extra High')return;
     const summary=q('.fh-job summary');summary.click();summary.focus();
     const job=fhLast.data.agents[0];
     fhOpen.render({agents:[{...job,task:'A'.repeat(320),model:'m'.repeat(80),seconds:20}],slot:2},0);
@@ -264,7 +272,7 @@ window.addEventListener('load',async()=>{
             print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
             raise AssertionError("Chrome interaction failed")
         print(
-            "PASS: Chrome: message and stop times, native overview, separate controls, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
+            "PASS: Chrome: message and stop times, agent overview, read receipts, sound defaults, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
         )
     finally:
         httpd.shutdown()

@@ -42,13 +42,14 @@ function studioEffort() {
   // Keep the selected state visible after a single click, but never reopen a
   // menu the user dismissed while Freehand was applying the change.
   let applying = false;
-  const choose = async value => {
+  const choose = async (value, dragged = false) => {
     if (applying || model !== modelNow()) return;
-    if (value !== "persistent" && !active) {
+    if (value !== "persistent" && !active && !dragged) {
       closeMenus();
       if (current !== value) await setEffort(value); else input.focus();
       return;
     }
+    if (value === current) return;
     applying = true;
     await setEffort(value, false);
     if (!pop.isConnected) return;
@@ -63,12 +64,23 @@ function studioEffort() {
     reset.append(icon("rewind"));
     header.append(reset);
   }
+  const steps = [];
+  let drag, preview;
+  function highlight(step) {
+    if (preview === step) return;
+    preview?.node.classList.remove("studio-preview");
+    preview = step;
+    step?.node.classList.add("studio-preview");
+    level.textContent = step?.text || label;
+  }
   for (const effort of fixed) {
     const text = effortName(effort, fixed);
     const dot = button("studio-dot", text, () => choose(effort));
     dot.setAttribute("aria-pressed", String(effort === current));
-    dot.onpointerenter = dot.onfocus = () => { level.textContent = text; };
-    dot.onpointerleave = dot.onblur = () => { level.textContent = label; };
+    const step = {node: dot, value: effort, text};
+    steps.push(step);
+    dot.onpointerenter = dot.onfocus = () => { if (!drag) highlight(step); };
+    dot.onpointerleave = dot.onblur = () => { if (!drag) highlight(null); };
     rail.append(dot);
   }
   if (offered.includes("persistent")) {
@@ -76,8 +88,40 @@ function studioEffort() {
     infinity.append(glyph("M12 12C9.5 9 8 7.5 6.5 7.5a4.5 4.5 0 0 0 0 9C8 16.5 9.5 15 12 12s4-4.5 5.5-4.5a4.5 4.5 0 0 1 0 9C16 16.5 14.5 15 12 12Z"));
     infinity.setAttribute("aria-label", "Persistent");
     infinity.setAttribute("aria-pressed", String(active));
+    steps.push({node: infinity, value: "persistent", text: "Persistent"});
     controls.append(infinity);
   }
+  // Capture on the group (not a button): the browser's follow-up click
+  // targets the group. Keyboard and assistive clicks still use the buttons.
+  const nearest = x => steps.reduce((a, b) => Math.abs(a.x - x) < Math.abs(b.x - x) ? a : b);
+  controls.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || applying || drag) return;
+    for (const step of steps) {
+      const r = step.node.getBoundingClientRect();
+      step.x = r.left + r.width / 2;
+    }
+    controls.setPointerCapture(event.pointerId);
+    const start = nearest(event.clientX);
+    drag = {id: event.pointerId, start};
+    controls.classList.add("dragging");
+    highlight(start);
+  };
+  controls.onpointermove = event => {
+    if (drag?.id === event.pointerId) highlight(nearest(event.clientX));
+  };
+  controls.onlostpointercapture = controls.onpointercancel = event => {
+    if (drag?.id !== event.pointerId) return;
+    controls.classList.remove("dragging");
+    drag = null;
+    highlight(null);
+  };
+  controls.onpointerup = event => {
+    if (drag?.id !== event.pointerId) return;
+    const end = nearest(event.clientX), moved = end !== drag.start;
+    const value = active && !moved && end.value === "persistent" ? restore : end.value;
+    controls.onpointercancel(event);
+    void choose(value, moved);
+  };
   controls.addEventListener("keydown", event => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const buttons = [...controls.querySelectorAll("button")], i = buttons.indexOf(event.target);

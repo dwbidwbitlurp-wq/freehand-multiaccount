@@ -16,6 +16,7 @@ FILES = (
     "agents_panel.py",
     "freehand-web.py",
     "fast_history.py",
+    "seen_sync.py",
     "panel.css",
     "transfer.py",
     "transfer.css",

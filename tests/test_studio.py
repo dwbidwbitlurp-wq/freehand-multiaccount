@@ -2,6 +2,8 @@
 import json
 import os
 import runpy
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -38,6 +40,42 @@ with tempfile.TemporaryDirectory(prefix='fh-studio-test-') as tmp:
     quick = script.split(b'function studioEffort()', 1)[1].split(b'function pickModelAndEffort()', 1)[0]
     assert b'prefetchModels(' not in quick and b'fetchModels(' not in quick
     assert b'["/model"' in script and b'["/effort", "reasoning effort", studioEffort]' in script
+
+    # Use a fake clock and the installed JS. Never contact a plan or start Codex.
+    node = shutil.which('node') or shutil.which('node.exe')
+    if node:
+        quota = script[script.index(b'let studioQuotaTimer;'):script.index(b'function drawModel() {')]
+        checks = r"""
+const assert = require('node:assert/strict');
+let now = 100000, alarm, calls = [];
+Date.now = () => now;
+const setTimeout = (fn, ms) => { assert(!alarm); alarm = {fn, ms}; return alarm; };
+const clearTimeout = id => { if (alarm === id) alarm = null; };
+const serviceLimits = {name: null};
+const paintService = () => {};
+const plan = 'ChatGPT plan', item = {service:plan,state:'ok',windows:[{used_percent:25}]};
+const api = async url => { calls.push(url); return {items:[item]}; };
+(async () => {
+  await drawService('OpenAI API');
+  assert(!alarm);
+  await drawService(plan);
+  assert.equal(alarm.ms, 30000);
+  now += 29999;
+  await drawService(plan, true);
+  assert.equal(calls.length, 2);
+  now++;
+  await Promise.all([alarm.fn(), drawService(plan, true)]);
+  assert.deepEqual(calls.slice(2), ['/api/workbench/limits?fresh=1']);
+  assert.equal(alarm.ms, 30000);
+  await drawService('');
+  assert(!alarm);
+  item.state = 'signed_out';
+  await drawService(plan);
+  assert(!alarm);
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+        subprocess.run([node, '-'], input=quota + checks.encode(), check=True, timeout=10)
+        print('PASS: ChatGPT plan 30s clock, cache bypass, no overlap, stop on switch/sign-out.')
 
     d = session.create(work, interactive=True, web=True)
     c = Controller(d, work)

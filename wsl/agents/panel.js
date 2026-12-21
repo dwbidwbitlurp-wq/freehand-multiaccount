@@ -55,17 +55,58 @@ function fhJobKey(a){return `${a.slot}:${a.legacy}:${a.name}:${a.started}`;}
 function fhMeta(a){
   const line=el('div','fh-params');
   const slot=el('span','fh-slot',`Профиль #${a.slot}${a.legacy?' · архив':''}`);
-  const model=el('span','fh-model',a.model || 'Freehand');
+  const model=el('span','fh-model',a.model || 'Модель не указана');
+  model.title=a.model ? `${a.model} · ${a.wire?'запрос':'настройка'}` : model.textContent;
   const label=({xhigh:'Extra High',high:'High',medium:'Medium',low:'Low',minimal:'Minimal'})[a.effort] || a.effort;
   line.append(slot,model);
-  if(label){
-    const effort=el('span','fh-effort',label+(a.wire?'':' · настройка'));
-    effort.title=`Усилие: ${a.effort}. `+(a.wire?'Параметр запроса к модели':'Из настроек агента, не подтверждено запросом');
-    line.append(effort);
-  }
+  const effort=el('span','fh-effort',(label || 'Effort —')+(a.wire?'':' · настройка'));
+  effort.title=label ? `Усилие: ${a.effort}. `+(a.wire?'Параметр запроса к модели':'Из настроек агента, не подтверждено запросом')
+    : 'Уровень не указан';
+  line.append(effort);
   return line;
 }
-function fhAgentTime(a){return el('span','fh-duration',fhTime(a.seconds));}
+// Stable, local rosettes, shared between the overview, drawer and preview.
+function fhFlower(a){
+  const mark=el('span','fh-flower');
+  let hash=a.slot;
+  for(const c of a.name)hash=(hash*31+c.charCodeAt(0))>>>0;
+  mark.style.color=['#e3a92c','#eb706f','#bf659f','#7a91e6','#37b1c3','#50bd95','#c38bed'][hash%7];
+  mark.style.transform=`rotate(${hash%45}deg)`;
+  mark.setAttribute('aria-hidden','true');
+  return mark;
+}
+function fhCounts(agents){
+  const counts=new Map();
+  for(const a of agents)counts.set(a.status,(counts.get(a.status)||0)+1);
+  return [...counts].map(([k,n])=>`${fhState[k]||k} · ${n}`).join('   ');
+}
+function fhOverviewRow(){
+  const row=el('span','menu-label','Открыть панель');
+  return [row,()=>window.freehandPanels.openPanel('agents'),'fh-overview-agents'];
+}
+function fhOverview(agents){
+  const row=document.querySelector('.fh-overview-agents .menu-label');
+  if(!row)return;
+  const counts=fhCounts(agents);
+  row.replaceChildren(...agents.slice(0,4).map(fhFlower),el('span','',counts || 'Нет задач'));
+  row.title=counts;
+}
+function fhAgentTime(a){
+  const time=el('span','fh-duration',fhTime(a.seconds));
+  time.title=`Начало: ${new Date(a.started*1000).toLocaleString()} · длительность`;
+  return time;
+}
+function fhJobRow(a,sid,mini=false){
+  const btn=fhButton(mini?'fh-mini-row':'fh-report','',()=>fhReport(sid,a));
+  btn.dataset.key=fhJobKey(a);
+  const row=el('span','fh-line');
+  row.append(fhTitle(a),fhStatus(a),fhAgentTime(a));
+  const task=el('span','fh-mini-task',a.status==='running'&&a.step?a.step:a.task);
+  task.title=a.task;
+  btn.append(fhFlower(a),row,task);
+  if(!mini)btn.append(fhMeta(a));
+  return btn;
+}
 function fhTitle(a){
   const title=el('strong','fh-name',a.name);title.title=a.name;return title;
 }
@@ -119,8 +160,9 @@ async function fhUpdate(force=false){
     if(state!==fhLast || sid!==view.session)return;
     const data=state.data,active=data.agents.filter(a=>a.status==='running').length;
     if(fhLauncher){fhLauncher.classList.toggle('fh-busy',!!active);fhLauncher.setAttribute('aria-label',`Агенты: ${data.agents.length}, в работе: ${active}`);}
+    fhOverview(data.agents);
     if(fhCurrent())fhOpen.render(data,active);
-    if(fhPopup?.isConnected)fhRenderPreview(data,active);
+    if(fhPopup?.isConnected)fhRenderPreview(data);
     clearTimeout(fhTimer);
     if(fhLive() && (active||atWork(view.state)))fhSchedule();
   }catch(err){
@@ -139,7 +181,7 @@ function fhAgents(){
   fhDismiss();
   const sid=view.session,host=el('section','fh-agents');
   const top=el('div','fh-heading'),caption=el('div'),note=el('span','fh-note',sid?'Загружаем задачи…':'Откройте диалог');
-  caption.append(el('h3','','Агенты чата'),note);
+  caption.append(note);
   const refresh=fhButton('icon fh-refresh','',()=>fhUpdate(true),'refresh');
   refresh.title='Обновить';refresh.setAttribute('aria-label','Обновить список агентов');
   top.append(caption,refresh);
@@ -147,11 +189,7 @@ function fhAgents(){
   openDrawer('agents','Агенты',[],[host]);
   function card(a){
     const node=el('article','fh-job');node.dataset.status=a.status;
-    const heading=el('div','fh-line');heading.append(fhStatus(a),fhAgentTime(a));
-    node.append(heading,fhTitle(a),fhMeta(a),el('p','fh-task',a.task));
-    if(a.status==='running' && a.step){
-      const step=el('div','fh-step');step.append(icon('activity'),el('span','',a.step));node.append(step);
-    }
+    node.append(fhJobRow(a,sid));
     const stats=el('details','fh-stats'),summary=el('summary');
     summary.append(icon('chev'),el('span','',`Токены: ${fhNum(a.input+a.output)}`));
     const metrics=el('dl','fh-metrics');
@@ -159,9 +197,7 @@ function fhAgents(){
       metrics.append(el('dt','',label),el('dd','',fhNum(value)));
     }
     stats.append(summary,metrics);
-    const controls=el('div','fh-actions');
-    const output=fhButton('fh-report',a.status==='running'?'Задача и шаги':'Открыть отчёт',()=>fhReport(sid,a));
-    output.append(icon('chev'));controls.append(output);
+    const controls=el('div','fh-actions');controls.append(stats);
     if(a.status==='running'&&a.local){
       const stop=fhButton('fh-stop','Остановить',guard(async()=>{
         if(!await confirmDialog(`Остановить ${a.name}?`,'Другие задачи продолжат работу.','Остановить',{danger:true}))return;
@@ -172,10 +208,10 @@ function fhAgents(){
     } else if(a.status==='running'){
       controls.append(el('span','fh-note',`Остановка в профиле #${a.slot}`));
     }
-    node.append(stats,controls);return node;
+    node.append(controls);return node;
   }
-  function render({agents,slot},active){
-    note.textContent=agents.length?`Всего: ${agents.length}  ·  В работе: ${active}`:`Профиль #${slot}`;
+  function render({agents,slot}){
+    note.textContent=agents.length?fhCounts(agents):`Профиль #${slot}`;
     if(!agents.length){
       if(list.firstElementChild?.classList.contains('fh-empty'))return;
       const empty=el('div','fh-empty');empty.append(icon('branch'),el('strong','','В этом чате пока нет агентов'),el('p','','Напишите /agent и укажите задачу. Ход работы и ответ появятся здесь.'),el('code','','/agent Проверь проект'));
@@ -223,26 +259,18 @@ function fhPosition(){
   fhPopup.style.left=Math.max(8,Math.min(left,innerWidth-width-8))+'px';
   fhPopup.style.top=Math.max(8,Math.min(top,innerHeight-height-8))+'px';
 }
-function fhRenderPreview({agents},busy){
+function fhRenderPreview({agents}){
   const sid=view.session, sample=agents.slice(0,4);
-  const key=JSON.stringify([sample.map(a=>({...a,seconds:0})),agents.length,busy]);
+  const key=JSON.stringify([sample.map(a=>({...a,seconds:0})),fhCounts(agents)]);
   if(fhPopup._key===key){
     fhPopup.querySelectorAll('.fh-duration').forEach((node,i)=>{node.textContent=fhTime(sample[i].seconds);});
     return;
   }
   fhPopup._key=key;
   const head=el('div','fh-line');
-  head.append(el('strong','fh-name','Агенты чата'),el('span','fh-note',busy?`В работе: ${busy}`:`Всего: ${agents.length}`));
+  head.append(el('strong','fh-name','Агенты'),el('span','fh-note',fhCounts(agents)));
   const items=el('div','fh-mini-list');
-  for(const a of sample){
-    const btn=fhButton('fh-mini-row','',()=>fhReport(sid,a)),row=el('span','fh-line');
-    btn.dataset.key=fhJobKey(a);
-    row.append(fhTitle(a),fhStatus(a));
-    const meta=el('span','fh-mini-info');
-    meta.append(el('span','',`#${a.slot} · ${a.model||'Freehand'}`),fhAgentTime(a));
-    btn.append(row,el('span','fh-mini-task',a.status==='running'&&a.step?a.step:a.task),meta);
-    items.append(btn);
-  }
+  for(const a of sample)items.append(fhJobRow(a,sid,true));
   if(!agents.length)items.append(el('p','fh-help','Здесь появятся задачи этого чата. Для запуска напишите /agent и задачу.'));
   const more=fhButton('fh-more',agents.length>4?`Все агенты (${agents.length})`:'Открыть панель',()=>{fhDismiss();closeMenus();fhAgentsFrom(sid);});
   more.append(icon('chev'));
