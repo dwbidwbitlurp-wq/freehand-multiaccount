@@ -227,6 +227,18 @@ def web(pending, common):
         files["/panels.css"][1],
     )
 
+    # Apply last, after the native UI and FH controls. If upstream markers
+    # change, keep the normal renderer rather than blocking the web server.
+    import fast_history
+    from freehand import export
+
+    fast_history.optimize_reader(export)
+    fast_history.limit_replay(control.Controller)
+    try:
+        fast_history.install()
+    except (KeyError, ValueError, RuntimeError) as err:
+        print("FH Menu: using the original history renderer:", err, file=sys.stderr)
+
 
 def enable(browser=True):
     import shared

@@ -610,6 +610,48 @@ function Reset-MenuProfile($Target) {
     } catch { return 'Ошибка проверки или очистки. Нажмите F5 и проверьте состояние профиля.' }
 }
 
+# Apply Chrome's built-in balanced Memory Saver once, before the first clean launch.
+# No browser restart, background service or overrides of subsequent user settings.
+function Initialize-FhMemorySaver {
+    $pending = Join-Path $PSScriptRoot '.fh-memory-pending'
+    if (![IO.File]::Exists($pending)) { return }
+    $ErrorActionPreference = 'Stop'
+    $tmp = $null
+    try {
+        $expected = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'browsers\chrome'))
+        if ([IO.Path]::GetFileName($ChromeExe) -ne 'chrome.exe' -or [IO.Path]::GetFullPath($UserDataDir).TrimEnd('\') -ne $expected) { return }
+        $state = Join-Path $expected 'Local State'
+        if (![IO.File]::Exists($state)) { return }
+        foreach ($item in @((Join-Path $PSScriptRoot 'browsers'),$expected,$state)) {
+            if ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint) { return }
+        }
+        if (Test-ManagedBrowserOpen) { return }
+        $utf = [Text.UTF8Encoding]::new($false,$true)
+        $raw = [IO.File]::ReadAllText($state,$utf)
+        # Insert just one key, without serializing any unrelated Chromium preferences.
+        if (!$raw.StartsWith('{') -or $raw.Length -lt 3) { return }
+        $data = $raw | ConvertFrom-Json
+        if ($data.PSObject.Properties['performance_tuning']) { [IO.File]::Delete($pending); return }
+        $prefix = '"performance_tuning":{"high_efficiency_mode":{"state":2,"aggressiveness":1}},'
+        $updated = $raw.Insert(1,$prefix)
+        $check = ($updated | ConvertFrom-Json).performance_tuning.high_efficiency_mode
+        if ($check.state -ne 2 -or $check.aggressiveness -ne 1) { return }
+        $tmp = Join-Path $expected ('.fh-prefs-' + [guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllText($tmp,$updated,$utf)
+        if ((Test-ManagedBrowserOpen) -or ![string]::Equals([IO.File]::ReadAllText($state,$utf),$raw,[StringComparison]::Ordinal)) { return }
+        $rollback = $tmp + '.old'
+        [IO.File]::Replace($tmp,$state,$rollback)
+        if (![string]::Equals([IO.File]::ReadAllText($rollback,$utf),$raw,[StringComparison]::Ordinal)) {
+            [IO.File]::Replace($rollback,$state,$tmp)
+            return
+        }
+        [IO.File]::Delete($rollback)
+        [IO.File]::Delete($pending)
+    } catch { return } finally {
+        if ($tmp) { try { [IO.File]::Delete($tmp) } catch {} }
+    }
+}
+
 function Open-Slot {
     param(
         [int]$Slot,
@@ -625,6 +667,7 @@ function Open-Slot {
     if ($script:StartingSlots.ContainsKey($Slot) -and [datetime]::UtcNow -lt $script:StartingSlots[$Slot]) {
         return "Дождитесь открытия окна #$Slot."
     }
+    Initialize-FhMemorySaver
     $openChatGptTab = ($Mode -eq "browser") -or ($Mode -eq "both") -or (($Mode -eq "smart") -and (-not $SignedIn))
     $startFreehand = ($Mode -ne "browser")
 

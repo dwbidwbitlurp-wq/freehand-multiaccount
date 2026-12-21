@@ -111,6 +111,7 @@ with (
     # Draw a second slot's view of a first slot helper, use only a temporary profile.
     os.environ.update(FH_SLOT="2", FREEHAND_HOME=str(h / ".freehand-2"))
     page, mime = server.STATIC["/app.js"]
+    assert page.count(b"// fh-fast-history:") == 1 and b"view.paced" not in page
     page += r"""
 window.addEventListener('load',async()=>{
  let step=0, realState;
@@ -197,6 +198,14 @@ window.addEventListener('load',async()=>{
     drawHistory([{type:'user',text:'NO_TIME',n:0},{type:'turn_end',status:'error',summary:'DEMO',at:1700000030}],false);
     if(q('#log .you time') || q('#log .receipt.err time')?.dateTime!==new Date(1700000030000).toISOString() ||
        !q('#log .receipt .again'))return;
+    drawHistory([{type:'text',delta:'first'}, {type:'block_end'}, {type:'text',delta:' second'}, {type:'block_end'}], false);
+    if(q('#log .say')?.dataset.raw!=='first second')return;
+    drawHistory([],false);
+    show({type:'text',delta:'a'});const pendingFrame=view.text.frame;
+    show({type:'text',delta:'b'});
+    if(pendingFrame===null || pendingFrame!==view.text.frame)return;
+    show({type:'block_end'});
+    if(q('#log .say')?.dataset.raw!=='ab' || view.text.frame!==null)return;
     clearInterval(check);document.body.dataset.test='ok';return;
   }
   document.body.dataset.test=String(step);
@@ -233,7 +242,8 @@ window.addEventListener('load',async()=>{
             server.address(httpd, hub),
         ]
         try:
-            p = subprocess.run(args, capture_output=True, timeout=14)
+            # Allow for Windows startup in addition to the browser's own 14s page budget.
+            p = subprocess.run(args, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             raise RuntimeError("Test Chrome timed out") from None
         page = p.stdout.decode("utf8", "replace")

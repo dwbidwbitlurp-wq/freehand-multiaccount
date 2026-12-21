@@ -70,6 +70,12 @@ Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT p
    ```
 3. Press **Win + R → `fh-studio`** or open `Freehand-Studio.cmd` in the installation directory. Run `fh-menu` for the classic console.
 
+### Memory with multiple profiles
+
+In `Shared` and `Agents`, the web UI streams history from the journal and keeps only the latest full cross-profile snapshot for reconnection. If the event gap is too old, Freehand reloads the conversation from disk. This does **not** shorten saved chats or model context. Web launchers set conservative glibc allocation defaults unless you have supplied your own. No extra background service or changes to `.wslconfig`.
+
+**Optional for Google Chrome:** add `-ChromeMemorySaver` to your usual `install.ps1` command, keeping the same `-DataDir` on updates. Studio or the menu will try to set balanced Memory Saver once, when FH Menu's browser is closed and its Chrome data directory has been initialized. For a new installation, open a profile once, close all FH Menu windows, then open it again. Existing performance preferences and your personal browser are left alone. Chrome may reload inactive tabs. Review or change the setting in `chrome://settings/performance` inside FH Menu's Chrome.
+
 ## Freehand Studio and Quick Start
 
 Studio uses Russian labels. Both interfaces use the same profiles and settings.

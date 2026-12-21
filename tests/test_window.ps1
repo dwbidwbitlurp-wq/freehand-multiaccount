@@ -11,6 +11,7 @@ foreach ($fn in $ast.EndBlock.Statements) {
         . ([scriptblock]::Create($fn.Extent.Text.Replace('[Console]::SetCursorPosition(', '$script:cursor = @(')))
     }
 }
+function Initialize-FhMemorySaver { }
 function Clear-Host { $script:screen = '' }
 function Get-SafeWidth { $script:w }
 function Write-Host {

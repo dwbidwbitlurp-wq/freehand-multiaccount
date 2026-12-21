@@ -177,27 +177,32 @@ def transfer(d, n, info, cfg, sid):
             for r in records:
                 r["commit"] = None
             atomic(stage / "messages.json", records)
+            del records
         log = stage / "log/journal.jsonl"
         if log.is_file():
-            rows = []
-            for line in log.read_bytes().splitlines():
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                if row.get("kind") == "changes":
-                    continue
-                if row.get("kind") == "tool_result" and row.get("output"):
-                    row["output"] = str(target / "log/outputs" / Path(row["output"]).name)
-                rows.append(json.dumps(row, ensure_ascii=False) + "\n")
-            log.write_text("".join(rows), encoding="utf-8")
+            # Stage one JSONL record at a time instead of retaining both the
+            # source and the re-encoded journal until the import finishes.
+            rebuilt = log.with_suffix(".tmp")
+            with log.open(encoding="utf-8-sig") as source, rebuilt.open("w", encoding="utf-8") as out:
+                for line in source:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if row.get("kind") == "changes":
+                        continue
+                    if row.get("kind") == "tool_result" and row.get("output"):
+                        row["output"] = str(target / "log/outputs" / Path(row["output"]).name)
+                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            rebuilt.replace(log)
         tf = stage / "transcript.json"
-        items = read(tf)["items"]
-        if not isinstance(items, list):
+        data = tf.read_bytes()
+        if not isinstance(json.loads(data)["items"], list):
             raise ValueError("Некорректный контекст")
-        tf.write_bytes(tf.read_bytes().replace(str(d).encode(), str(target).encode()))
+        data = data.replace(str(d).encode(), str(target).encode())
+        tf.write_bytes(data)
         shutil.copyfile(tf, stage / ".state/transcript.last_good.json")
         meta = read(d / ".state/meta.json")
-        meta.update(transcript_sha=sha(tf.read_bytes()), fh_slot=n, fh_format=cfg["provider"])
+        meta.update(transcript_sha=sha(data), fh_slot=n, fh_format=cfg["provider"])
         atomic(stage / ".state/meta.json", meta)
         (stage / ".state/session.lock").touch()
         atomic(stage / "session.json", dict(info, id=sid, fh_origin=n, fh_original=d.name))
@@ -230,11 +235,11 @@ def migrate():
                     continue
                 key = f"{n}:{d.name}"
                 try:
-                    if not (d / "transcript.json").is_file() or not (d / ".state/meta.json").is_file():
-                        continue
                     # Once mapped, only the shared chat is authoritative. Old windows,
                     # title generators and restores may still touch the legacy files.
                     if key in index:
+                        continue
+                    if not (d / "transcript.json").is_file() or not (d / ".state/meta.json").is_file():
                         continue
                     fingerprint = import_key(d)
                     info = read(d / "session.json")

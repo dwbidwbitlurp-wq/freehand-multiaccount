@@ -15,6 +15,7 @@ FILES = (
     "SKILL.md",
     "agents_panel.py",
     "freehand-web.py",
+    "fast_history.py",
     "panel.css",
     "transfer.py",
     "transfer.css",
