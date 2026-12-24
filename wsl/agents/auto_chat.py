@@ -271,7 +271,6 @@ def inspect_state(st):
             "warm",
             "reason",
             "version",
-            "open_error",
             "interval",
             "priority",
             "next_check",
@@ -356,12 +355,11 @@ def options(chat, cfg, body):
                 # This is the explicitly displayed primary, not an unselected reserve.
                 # A missing meter must not silently replace it on first activation.
                 chosen[0]["unknown"] = True
-            # Editing a queue must not launch a second copy of the preloaded tab.
+            # Keep the low-signal guard for a reserve that is still selected.
             keep_warm = (
                 mode == "auto"
                 and "primary" in body
                 and st.get("warm")
-                and not st.get("open_error")
                 and any(i["n"] == st["warm"] and i in st["order"] for i in chosen[1:])
             )
             warm = st.get("warm") if keep_warm else None
@@ -415,55 +413,6 @@ def options(chat, cfg, body):
     return res
 
 
-def preopen(chat, n):
-    # Only the destination process builds its own authenticated local URL.
-    # Neither a bearer token nor a browser address crosses the slot boundary.
-    allow = {
-        "HOME",
-        "PATH",
-        "USER",
-        "LOGNAME",
-        "LANG",
-        "LC_ALL",
-        "SHELL",
-        "XDG_CONFIG_HOME",
-        "WSL_DISTRO_NAME",
-        "WSL_INTEROP",
-        "WSLENV",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XDG_RUNTIME_DIR",
-        "TERM",
-        "TZ",
-    }
-    env = {k: v for k, v in os.environ.items() if k in allow}
-    env["FH_OPEN_CHAT"] = chat.name
-    dev = subprocess.DEVNULL
-    child = subprocess.Popen(
-        [BINDIR / "fh-slot", str(n), "web"],
-        env=env,
-        cwd=Path.home(),
-        stdin=dev,
-        stdout=dev,
-        stderr=dev,
-        start_new_session=True,
-    )
-
-    # Reap short-lived requests for already running servers (and report launch errors).
-    def check_open():
-        try:
-            rc = child.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            return  # New, long-lived server, not a one-shot reopen.
-        if rc:
-            with contextlib.suppress(OSError, ValueError), edit(chat) as st:
-                if n in (st.get("warm"), st.get("current")):
-                    st["open_error"] = True
-
-    threading.Thread(target=check_open, daemon=True, name="fh-open").start()
-    return child
-
-
 def official_reset(exc):
     # Only use a timestamp explicitly supplied with the quota error. Never
     # derive it from a generic 429, network error or local window estimate.
@@ -480,7 +429,6 @@ def official_reset(exc):
 
 def step(chat, failed=None, version=None, failure="quota", deadline=None):
     """Advance exactly once, including when several workers exhaust the same slot."""
-    launch = None
     with edit(chat) as st:
         if st.get("mode") != "auto":
             return st
@@ -567,27 +515,14 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
                     reason = "waiting"
             st.update(current=upcoming, reason=reason, warm=None, spent=[*spent, old])
             st.pop("warm_windows", None)
-            launch = upcoming if ready != upcoming or st.get("open_error") else None
         else:
             # Keep the running account until 5% short or 1% weekly. An already
             # opened reserve is rechecked by pickable() on every transition.
             st["warm_windows"] = low_windows(p) if upcoming else []
             st.update(warm=upcoming, reason="low" if upcoming else "reserve")
-            launch = upcoming if ready != upcoming else None
-        if launch:
-            st["open_error"] = False
-    if launch:
-        _launch(chat, launch, st["version"])
+    # The original web server owns the turn. No UI navigation, shell launch or
+    # second browser server is required, even if a different slot is selected.
     return st
-
-
-def _launch(chat, launch, version):
-    try:
-        preopen(chat, launch)
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        with edit(chat) as current:
-            if current.get("version") == version:
-                current["open_error"] = True
 
 
 # Shared across the browser, workers and other slots: a single limit lookup
@@ -728,7 +663,6 @@ def _scan(chat, snapshot):
                 subprocess.SubprocessError,
             ):
                 continue  # isolate a malformed cache, expired login or failed CLI
-        launch = None
         with edit(chat) as st:
             if not _unchanged(snapshot, st):
                 return
@@ -748,14 +682,13 @@ def _scan(chat, snapshot):
                 due = st.get("reset_priority", {}).get(str(n), float("inf"))
                 return (0, due, priority(checked[n], ordering, now))
 
-            launch = min(ready, key=renewed)
+            next_slot = min(ready, key=renewed)
             st["reserve_check"] = time.time() + 60 * st["interval"]
             st.pop("reset_priority", None)
             st.update(
-                current=launch,
+                current=next_slot,
                 reason="reset",
                 warm=None,
-                open_error=False,
                 spent=[e["n"] for e in st["order"] if e["n"] not in ready],
                 holds={
                     k: v for k, v in st.get("holds", {}).items() if int(k) not in ready
@@ -763,7 +696,6 @@ def _scan(chat, snapshot):
             )
             st.pop("waiting_since", None)
             st.pop("next_check", None)
-        _launch(chat, launch, snapshot["version"])
 
 
 def schedule_scan(chat, st):
@@ -1004,30 +936,67 @@ def preserve_text(agent, text):
         ) from exc
 
 
-# Restrict mid-stream recovery to the plain Responses text path. Unknown events,
-# tool items, refusal, steers and completed segments can have separate semantics.
-TEXT_EVENTS = {
-    "response.created",
-    "response.in_progress",
-    "response.failed",
-    "error",
-    "response.queued",
-    "rate_limits.updated",
-    "codex.rate_limits",
-    "response.rate_limits.updated",
-    "response.metadata",
-    "response.status",
-    "ping",
-    "keepalive",
-    "response.in_progress.updated",
-    "response.output_item.added",
-    "response.output_item.done",
-    "response.content_part.added",
-    "response.content_part.done",
-    "response.output_text.delta",
-    "response.output_text.done",
-    "response.output_text.annotation.added",
-}
+# Freehand executes local tools only after a complete model response. A provider
+# can add control envelopes without changing the state of any action. Classify
+# actual output, not the mere absence of an event name from an allow-list.
+def blocks_retry(kind, data):
+    if kind in ("response.completed", "response.incomplete"):
+        return True
+    if any(
+        t in kind
+        for t in ("call", "tool", "refusal", "steer", "action", "computer", "execution")
+    ):
+        return True
+    item = data.get("item")
+    if item is not None or kind.startswith("response.output_item."):
+        if not isinstance(item, dict):
+            return True
+        typ = item.get("type")
+        if typ not in ("message", "reasoning") or (
+            typ == "message" and item.get("role") != "assistant"
+        ):
+            return True
+        if any(
+            not isinstance(c, dict) or c.get("type") == "refusal"
+            for c in item.get("content") or []
+        ):
+            return True
+    part = data.get("part")
+    if kind.startswith("response.content_part.") and (
+        not isinstance(part, dict) or part.get("type") != "output_text"
+    ):
+        return True
+    response = data.get("response")
+    if isinstance(response, dict) and (
+        response.get("output") or response.get("required_action")
+    ):
+        return True
+    if kind.startswith(
+        (
+            "response.output_text.",
+            "response.reasoning_summary_",
+            "response.reasoning_text.",
+        )
+    ):
+        return False
+    return (
+        kind.startswith("response.output_")
+        and not kind.startswith("response.output_item.")
+        or any(
+            k in data
+            for k in (
+                "call_id",
+                "arguments",
+                "tool_calls",
+                "required_action",
+                "delta",
+                "output",
+                "command",
+                "action",
+                "function_call",
+            )
+        )
+    )
 
 
 def attach(agent, chat):
@@ -1043,26 +1012,12 @@ def attach(agent, chat):
     def stream(kind, data):
         nonlocal unsafe
         if target and isinstance(data, dict):
-            if kind not in TEXT_EVENTS and not kind.startswith(
-                ("response.reasoning_summary_", "response.reasoning_text.")
-            ):
+            if blocks_retry(kind, data):
                 unsafe = True
             if kind == "response.created":
+                if draft:
+                    unsafe = True
                 draft.clear()
-            elif kind in ("response.output_item.added", "response.output_item.done"):
-                item = data.get("item") or {}
-                typ = item.get("type")
-                if typ not in ("message", "reasoning") or (
-                    typ == "message" and item.get("role") != "assistant"
-                ):
-                    unsafe = True
-                if any(c.get("type") == "refusal" for c in item.get("content") or []):
-                    unsafe = True
-            elif (
-                kind.startswith("response.content_part.")
-                and (data.get("part") or {}).get("type") != "output_text"
-            ):
-                unsafe = True
             elif kind == "response.output_text.delta" and isinstance(
                 data.get("delta"), str
             ):

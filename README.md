@@ -144,9 +144,9 @@ The primary profile is separate. Checkboxes and arrows only change reserves. Sel
 | Condition | What happens |
 |---|---|
 | Reserve: below 4% weekly or at most 5% over 5h | Skip this profile when switching. |
-| Current: 10% or less over 5h or 2% or less weekly | Preload the same chat in the reserve profile without interrupting the reply. |
+| Current: 10% or less over 5h or 2% or less weekly | Select a reserve in the background. Keep the current chat in its original tab; no new window or browser login. |
 | 5% or less over 5h or 1% or less weekly | Route subsequent calls from the main agent and helpers to the reserve. |
-| Quota updates lost after preload | Switch without waiting for the threshold. |
+| Quota updates lost after reserve selection | Switch without waiting for the threshold. |
 | Unknown or delayed meter | An explicit quota-exhaustion response can advance to the next selected profile. |
 
 **Все** selects all connected reserves, including those waiting for reset. Cyclic mode also checks those reserves while another profile is working. Verified renewals re-enter the pool without manual selection. **Сброс** sorts by the closest reset for that period. Confirm the red **Выключить авто** button to clear the queue and stop waiting. With Auto off each agent uses its original server account. Account pinning has been removed.
