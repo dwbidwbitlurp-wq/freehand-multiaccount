@@ -16,7 +16,9 @@ Click the **model name** in the composer to change reasoning effort. Click a sto
 
 ![Quick effort picker, Persistent mode and searchable catalog](docs/studio-models.png)
 
-For GPT-6.3 Astra on the direct OpenAI Responses API, **∞** enables [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) in this web chat. Click **∞** again or use the reset arrow to return to your previous effort. The API allows up to 24 hours per turn and token usage may increase. Studio does not run a local timer.
+In the expanded picker, a teal dot marks the main agent’s current request and a ring marks the last request between calls. “Ответ API” appears only when the API reports the level. Pending selections apply after work and queued messages finish. ChatGPT sign-in hides ∞ because the service rejects `clock`.
+
+For GPT-6.3 Astra on the direct OpenAI Responses API with an API key, **∞** enables [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) in this web chat. Click **∞** again or use the reset arrow to return to your previous effort. The API allows up to 24 hours per turn and token usage may increase. Studio does not run a local timer.
 
 <details>
 <summary>Start screen and appearance</summary>
@@ -133,15 +135,17 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 Open a shared web chat, select **Авто** next to the model, check the profiles you want, order them with ↑ ↓ and press **Включить авто**. This is off by default and requires direct ChatGPT sign-in via OpenAI Responses. Each chat has its own queue. Different chats can use the same profile concurrently. Studio and terminal Quick Start are unchanged.
 
-| Lowest remaining quota across available windows | What happens |
+The **5 ч** and **Неделя** columns show separate remaining percentages. Eligible profiles default to highest five-hour balance first. Click a period to sort. Saved queues keep their order.
+
+| Condition | What happens |
 |---|---|
-| Above 10% | Keep the current profile. |
-| Above 5%, up to and including 10% | Open the same chat in the next eligible browser profile. **Requests still use the current profile.** |
-| 5% or less | Route subsequent calls from the main agent and helpers to the next eligible profile. |
-| Quota updates lost after preload | Switch to the reserve without waiting for 5%. |
+| Reserve: below 4% weekly or at most 5% over 5h | Skip this profile when switching. |
+| Current: 10% or less over 5h or 2% or less weekly | Preload the same chat in the reserve profile without interrupting the reply. |
+| 5% or less over 5h or 1% or less weekly | Route subsequent calls from the main agent and helpers to the reserve. |
+| Quota updates lost after preload | Switch without waiting for the threshold. |
 | A profile without a meter was selected manually | On an explicit quota-exhaustion response, try the next profile if no output has started. |
 
-While the chat is open or working, Auto checks linked current and reserve meters about every 10 seconds, sharing results between chats. Slow responses and service backoff can extend the interval. This is separate from the **ChatGPT plan** display and the FH Menu minute timer. Network errors, denied access and a generic HTTP 429 are not proof of exhausted quota. At the end of the queue, review the profiles and select **Применить с начала** to restart it.
+While the chat is open or working, Auto checks linked current and reserve meters about every 10 seconds, sharing results between chats. Slow responses and service backoff can extend the interval. This is separate from the **ChatGPT plan** display and the FH Menu minute timer. Network errors, denied access and a generic HTTP 429 are not proof of exhausted quota. At the end of the queue, review the profiles and select **Запустить заново** to restart it.
 
 **Keep the original server running.** Processes and commands stay where they started. Routing changes between model calls, not mid-stream. Helpers do not need to be recreated. A partial response is not automatically replayed. Only select accounts you are authorized to use: each selected account may receive the corresponding agent's working context and incur usage.
 

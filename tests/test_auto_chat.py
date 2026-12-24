@@ -63,7 +63,7 @@ def run(home):
             },
         )
 
-    def cache(n, left=97, state="ok", age=0):
+    def cache(n, left=97, state="ok", age=0, week=97):
         d = ac.slot_home(n)
         (d / "codex").mkdir(exist_ok=True)
         (d / "codex/auth.json").touch()
@@ -73,8 +73,8 @@ def run(home):
                 checked=time.time() - age,
                 state=state,
                 windows=[
-                    dict(remaining_percent=97, minutes=300),
-                    dict(remaining_percent=left, minutes=10080),
+                    dict(remaining_percent=week, minutes=10080),
+                    dict(remaining_percent=left, minutes=300),
                 ]
                 if left is not None
                 else [],
@@ -110,6 +110,56 @@ def run(home):
 
     opened = []
     ac.preopen = lambda c, n: opened.append((c.name, n))
+    # Different entry and continuation thresholds. Windows deliberately reversed.
+    cache(1, 100, week=14)
+    cache(2, 95, week=3.9)
+    opts = ac.options(a, cfg, {"action": "get"})["rows"]
+    assert (
+        opts[0]["five_hour"] == 100
+        and opts[0]["week"] == 14
+        and not opts[0]["reserve_low"]
+    )
+    assert opts[1]["reserve_low"]
+    assert setup(a, (2, 1, 3))["current"] == 1
+    cache(1, 98, week=3)
+    assert setup(a, (1, 2, 3))["current"] == 1
+    cache(1, 98, week=2.1)
+    assert ac.step(a)["warm"] is None
+    cache(1, 98, week=2)
+    assert ac.step(a)["warm"] == 3
+    cache(1, 98, week=1.1)
+    assert ac.step(a)["current"] == 1
+    cache(1, 98, week=1)
+    assert ac.step(a)["current"] == 3
+    cache(1, 97, week=2)
+    assert setup(a,(1,3))["current"]==3  # Not eligible for re-entry.
+    setup(a,(),"off")  # Return to the original browser, then enable Auto there.
+    cache(2, 90, week=4)
+    assert setup(a, (1, 2, 3))["warm"] == 2
+    cache(2, 90, week=3.9)
+    cache(1, 97, week=1)
+    assert ac.step(a)["current"] == 3
+    setup(a,(),"off")
+    cache(1, 86, week=2)
+    cache(2, 90, week=5)
+    assert setup(a, (1, 2, 3))["warm"] == 2
+    cache(1, None, "error")
+    assert ac.step(a)["current"] == 2
+    setup(a,(),"off")
+    cache(1, 86, week=2)
+    assert setup(a, (1, 2, 3))["warm"] == 2
+    cache(1, 86, week=None)
+    assert ac.step(a)["current"] == 2
+    cache(1, 10, week=7)
+    assert setup(a, (1, 2, 3))["warm"] == 2
+    cache(1, 5, week=7)
+    assert ac.step(a)["current"] == 2
+    print(
+        "PASS 5h 100 / weekly 14, weekly eligibility 4 vs 3.9, preload 2, switch 1, signal loss and late reserve drop"
+    )
+    cache(1)
+    cache(2, 89)
+    opened.clear()
     assert setup()["current"] == 1 and ac.load(b) == {}
     assert not ac.supported(dict(cfg, api_base="http://127.0.0.1:8123"))
     cache(1, 10.1)
