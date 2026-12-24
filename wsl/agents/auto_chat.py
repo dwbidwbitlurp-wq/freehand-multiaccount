@@ -16,7 +16,8 @@ from pathlib import Path
 
 from shared import atomic, read, shared, slot, slot_home, slots
 from freehand.runtime import auth
-from freehand.runtime.agent import ModelError, plan_signs
+from freehand.runtime.agent import ModelError, plan_signs, NON_RETRYABLE_CODES
+from freehand.runtime.providers import HTTPStatusError, StreamFailure
 
 PREFETCH, SWITCH, EVERY = 10, 5, 10
 WEEK_ENTER, WEEK_PREFETCH, WEEK_SWITCH = 4, 2, 1
@@ -285,6 +286,7 @@ def inspect_state(st):
             "priority",
             "next_check",
             "manual_until",
+            "service_pause",
             "skipped",
             "trial",
         )
@@ -537,6 +539,11 @@ def step(
             return st  # a late response from a previous cycle
         if old is None:
             return st
+        if st.get("service_pause"):
+            # A meter tick cannot override a service backoff or a 403.
+            if failed is None or _paused(st):
+                return st
+            st.pop("service_pause", None)
         entry = next(i for i in order if i["n"] == old)
         p = profile(old)
         ready = st.get("warm")
@@ -1010,7 +1017,7 @@ def pulse(chat):
         if waiting(st):
             schedule_scan(chat, st)
             return
-        if st.get("mode") != "auto" or not st.get("current"):
+        if st.get("mode") != "auto" or not st.get("current") or _paused(st):
             return
         st = step(chat)
         _schedule_reserves(chat, st)
@@ -1190,6 +1197,103 @@ def _stamp(agent):
         return None
 
 
+@contextlib.contextmanager
+def _retry_hint(agent, enabled):
+    """Freehand converts transport errors to ModelError without Retry-After."""
+    hint = [0.0]
+    if not enabled or not hasattr(agent, "_send_request"):
+        yield hint
+        return
+    send = agent._send_request
+    shadowed = "_send_request" in vars(agent)
+
+    def wrapped(*args, **kwargs):
+        hint[0] = 0.0
+        try:
+            return send(*args, **kwargs)
+        except (HTTPStatusError, StreamFailure) as exc:
+            delay = exc.retry_after
+            if (
+                isinstance(delay, (int, float))
+                and 0 < delay < 253402300800 - time.time()
+            ):
+                hint[0] = time.time() + delay
+            raise
+
+    agent._send_request = wrapped
+    try:
+        yield hint
+    finally:
+        if shadowed:
+            agent._send_request = send
+        else:
+            del agent._send_request
+
+
+def _paused(st):
+    pause = st.get("service_pause")
+    return bool(pause and pause["until"] > time.time())
+
+
+def _service_error(exc, hint):
+    # Never infer quota or an account change from HTTP 403/429.
+    if exc.code in NON_RETRYABLE_CODES or exc.code in {
+        "policy_violation",
+        "safety_violation",
+        "access_denied",
+        "permission_denied",
+        "forbidden",
+        "account_banned",
+        "account_deactivated",
+        "account_suspended",
+        "account_disabled",
+        "subscription_expired",
+        "unsupported_country_region_territory",
+    }:
+        return False
+    return (
+        exc.status in (403, 429, 500)
+        or (exc.status in (502, 503, 504) and hint > time.time())
+        or (
+            exc.status == 200
+            and exc.code
+            in {"server_overloaded", "rate_limit_exceeded", "rate_limit_error"}
+        )
+    )
+
+
+def _pause_service(chat, snapshot, exc, hint):
+    now = time.time()
+    # Do not keep exception objects, input or credential data in the shared file.
+    with edit(chat) as st:
+        if not st.get("interval") or any(
+            st.get(k) != snapshot.get(k) for k in ("current", "version", "generation")
+        ):
+            return False
+        prev = st.get("service_pause", {})
+        # A transient 403 is not quota exhaustion. Keep this account, even
+        # if the normal quota polling interval is ten minutes.
+        delay = 300 if exc.status == 403 else st["interval"] * 60
+        until = max(now + delay, hint, official_reset(exc) or 0, prev.get("until", 0))
+        st["service_pause"] = dict(slot=st["current"], status=exc.status, until=until)
+    return True
+
+
+def _wait_service(agent, chat, st):
+    # Sleep outside the profile lease and trial lock. Other chats are independent.
+    agent._fh_waiting = True
+    try:
+        while _paused(st):
+            agent._check_cancel()
+            agent._sleep(min(1.0, max(0, st["service_pause"]["until"] - time.time())))
+            st = load(chat)
+            if st.get("mode") != "auto" or not st.get("interval"):
+                raise ModelError(0, "Ожидание отключено. Запрос не повторён.")
+        agent._check_cancel()
+    finally:
+        agent._fh_waiting = False
+
+
 def _temporary(exc):
     # Freehand has exhausted its own retries. A connection failure before
     # any output is not evidence that the slot has exhausted its quota.
@@ -1285,6 +1389,20 @@ def attach(agent, chat):
                     raise ModelError(
                         0, "Невозможно прочитать очередь этого чата."
                     ) from None
+                if _paused(st):
+                    if not saved:
+                        checkpoint(agent)
+                        saved = True
+                    problem = target = None
+                    draft.clear()
+                    before = _stamp(agent)
+                    _wait_service(agent, chat, st)
+                    if agent.transcript_sha and (
+                        before is None or before != _stamp(agent)
+                    ):
+                        agent.load_transcript_if_edited(when="after service pause")
+                    attempted.clear()
+                    continue
                 if waiting(st):
                     if not saved:
                         checkpoint(agent)
@@ -1319,9 +1437,9 @@ def attach(agent, chat):
                         "Очередь «Авто» исчерпана. Проверьте лимиты и выберите профили заново.",
                     )
                 version = st.get("version")
-                if active and n in st.get("trial", []):
-                    # A single real pending call checks a meterless slot per
-                    # chat; peers do not all upload their context on a denial.
+                if active and (n in st.get("trial", []) or st.get("service_pause")):
+                    # One pending call tests recovery. The other agents keep
+                    # their own context until that call has succeeded.
                     guard = (chat / ".state/fh-trial.lock").open("a")
                     try:
                         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1331,7 +1449,13 @@ def attach(agent, chat):
                     fresh = load(chat)
                     if any(
                         fresh.get(k) != st.get(k)
-                        for k in ("current", "generation", "version", "trial")
+                        for k in (
+                            "current",
+                            "generation",
+                            "version",
+                            "trial",
+                            "service_pause",
+                        )
                     ):
                         continue
                 attempted.add(n)
@@ -1377,14 +1501,20 @@ def attach(agent, chat):
                     if not active:
                         return native()
                     # Respect the profile cleanup lock for the entire call, not just token lookup.
-                    with profile_lease(n):
+                    hint = [0.0]
+                    with (
+                        profile_lease(n),
+                        _retry_hint(agent, bool(st.get("interval"))) as hint,
+                    ):
                         reply = attempt_with_note(resume)
                     if guard is not None:
                         with edit(chat) as cur:
                             if (
                                 cur.get("version") == version
-                                and cur.get("generation") == generation
+                                and cur.get("generation", 0) == generation
                             ):
+                                if cur.get("service_pause") == st.get("service_pause"):
+                                    cur.pop("service_pause", None)
                                 cur["trial"] = [
                                     v for v in cur.get("trial", []) if v != n
                                 ]
@@ -1396,6 +1526,22 @@ def attach(agent, chat):
                         failure = "login"
                     elif exc.status in (200, 429) and exc.code in QUOTA:
                         failure = "quota"
+                    elif (
+                        st.get("interval")
+                        and not draft
+                        and _service_error(exc, hint[0])
+                    ):
+                        agent._check_cancel()
+                        if unsafe or agent.provider.open_calls(agent.items):
+                            raise
+                        if not saved:
+                            checkpoint(agent)
+                            saved = True
+                        if not _pause_service(chat, st, exc, hint[0]):
+                            raise
+                        attempted.discard(n)
+                        problem = None
+                        continue
                     elif st.get("interval") and not draft and _temporary(exc):
                         failure = "temporary"
                     else:

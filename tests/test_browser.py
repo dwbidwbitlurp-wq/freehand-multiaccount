@@ -337,6 +337,13 @@ window.addEventListener('load',async()=>{
     const b=q('.fh-route-line[data-slot="1"] input');
     if(reads!==1||b!==window.testRow||b.checked||document.activeElement!==b||!b.parentElement.textContent.includes('Ждёт проверки'))throw Error('cache refresh lost user edits');
     injectReading=false;b.click();
+    view.state.fh_auto={...view.state.fh_auto,service_pause:{slot:2,status:403,until:Date.now()/1000+300}};
+    window.dispatchEvent(new Event('freehand-state'));
+    const warning=q('.fh-route-warning');
+    if(warning.hidden||!warning.textContent.includes('403')||!q('#fh-auto').textContent.includes('повтор')||!q('.fh-now').hidden)throw Error('wrong service wait state');
+    view.state.fh_auto={...view.state.fh_auto,service_pause:null};
+    window.dispatchEvent(new Event('freehand-state'));
+    if(q('#fh-auto').textContent.includes('повтор'))throw Error('stale service pause');
     view.state.fh_auto={...view.state.fh_auto,current:null,primary:2,next_check:Date.now()/1000+300};
     window.dispatchEvent(new Event('freehand-state'));
     const now=q('.fh-now');if(!now||now.hidden||now.disabled)throw Error('manual control missing');
