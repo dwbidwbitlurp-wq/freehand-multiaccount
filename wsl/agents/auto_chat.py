@@ -190,6 +190,66 @@ def low_windows(p, *, switch=False):
     ]
 
 
+PRIORITIES = ("auto", "five_hour", "week", "five_hour_reset", "week_reset", "manual")
+
+
+def reserve_windows(p):
+    # The 4% weekly admission rule differs from the 1% in-use threshold.
+    windows = set(low_windows(p, switch=True))
+    if p.get("week") is not None and p["week"] < WEEK_ENTER:
+        windows.add("week")
+    return windows
+
+
+def reset_at(p, window, now):
+    stamp = p.get("resets", {}).get(window) or 0
+    return stamp if stamp > now else float("inf")
+
+
+def eligible_after(p, now):
+    # If two windows block entry, the first reset alone cannot free the slot.
+    return max((reset_at(p, w, now) for w in reserve_windows(p)), default=0)
+
+
+def priority(p, mode, now):
+    if mode == "manual":
+        return ()  # preserve explicit order
+    if p.get("left") is None:
+        return (1,)
+    waiting_until = eligible_after(p, now)
+    if waiting_until:
+        return (2, waiting_until, p["n"])
+    window = "week" if mode.startswith("week") else "five_hour"
+    left = p.get(window)
+    remaining = -(left if left is not None else -1)
+    reset = reset_at(p, window, now)
+    if mode == "auto":
+        return (0, left != 100, reset, remaining, -p["left"], p["n"])
+    return (
+        0,
+        *((reset, remaining) if mode.endswith("_reset") else (remaining, reset)),
+        -p["left"],
+        p["n"],
+    )
+
+
+def next_reserve(st, old):
+    now = time.time()
+    mode = st.get("priority", "auto")
+    pool = []
+    for entry in st["order"]:
+        n = entry["n"]
+        if n == old or n in st.get("spent", []):
+            continue
+        candidate = profile(n)
+        if not pickable(candidate, entry):
+            continue
+        if mode == "manual" and candidate["left"] is not None:
+            return n
+        pool.append(candidate)
+    return min(pool, key=lambda p: priority(p, mode, now))["n"] if pool else None
+
+
 def pickable(p, entry, *, entering=True):
     if not p or p["blocked"] or p["key"] != entry["key"]:
         return False
@@ -213,6 +273,7 @@ def inspect_state(st):
             "version",
             "open_error",
             "interval",
+            "priority",
             "next_check",
             "skipped",
         )
@@ -229,6 +290,9 @@ def options(chat, cfg, body):
         interval = body.get("interval", 0) if mode == "auto" else 0
         if type(interval) is not int or interval not in (0, 5, 10):
             raise ValueError("Выберите один проход или проверку раз в 5 или 10 минут.")
+        ordering = body.get("priority", "auto")
+        if ordering not in PRIORITIES:
+            raise ValueError("Неизвестный порядок профилей.")
         chosen = []
         if mode != "off":
             if not supported(cfg):
@@ -307,6 +371,7 @@ def options(chat, cfg, body):
                 st.update(
                     mode=mode,
                     interval=interval,
+                    priority=ordering,
                     order=chosen,
                     version=uuid.uuid4().hex,
                     reason="selected",
@@ -339,10 +404,8 @@ def options(chat, cfg, body):
             out.append(
                 dict(
                     p,
-                    reserve_low=bool(
-                        low_windows(p, switch=True)
-                        or (p.get("week") is not None and p["week"] < WEEK_ENTER)
-                    ),
+                    reserve_low=bool(reserve_windows(p)),
+                    waiting_for=sorted(reserve_windows(p)),
                     selected=item.get("key") == p["key"],
                     unknown=bool(item.get("unknown")),
                     spent=n in st.get("spent", []),
@@ -465,21 +528,15 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
             st["reason"] = "unmetered"
             return st
         spent = st["spent"]
-        upcoming = next(
-            (
-                i["n"]
-                for i in order
-                if i["n"] != old
-                and i["n"] not in spent
-                and pickable(profile(i["n"]), i)
-            ),
-            None,
-        )
+        upcoming = next_reserve(st, old)
         if reason:
             if reason in ("unavailable", "login"):
                 st["skipped"] = list(dict.fromkeys([*st.get("skipped", []), old]))
             if st.get("interval"):
-                hold = {"windows": low_windows(p, switch=True) if p else []}
+                hold = {
+                    "since": time.time(),
+                    "windows": low_windows(p, switch=True) if p else [],
+                }
                 if reason == "login":
                     hold["denied"] = True
                 if reason == "signal":
@@ -493,6 +550,18 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
                     hold["reset"] = p.get("resets", {})
                 st["holds"] = {**st.get("holds", {}), str(old): hold}
                 if upcoming is None:
+                    st["reset_priority"] = {}
+                    for entry in order:
+                        meter = profile(entry["n"])
+                        if meter and meter["key"] == entry["key"]:
+                            at = eligible_after(meter, time.time())
+                            if at and at != float("inf"):
+                                st["reset_priority"][str(entry["n"])] = at
+                        deadline = st["holds"].get(str(entry["n"]), {}).get("until")
+                        if deadline:
+                            st["reset_priority"][str(entry["n"])] = max(
+                                deadline, st["reset_priority"].get(str(entry["n"]), 0)
+                            )
                     st["waiting_since"] = time.time()
                     st["next_check"] = st["waiting_since"] + st["interval"] * 60
                     reason = "waiting"
@@ -621,6 +690,7 @@ def _scan(chat, snapshot):
             return
         allowed = slots()
         ready = []
+        checked = {}
         for e in snapshot["order"]:
             if not _unchanged(snapshot, load(chat)):
                 return
@@ -644,6 +714,7 @@ def _scan(chat, snapshot):
                     refresh(n, e["key"])
                 p = profile(n)
                 if _ready_after_reset(p, e, snapshot):
+                    checked[n] = p
                     ready.append(n)
             except (
                 OSError,
@@ -666,13 +737,20 @@ def _scan(chat, snapshot):
                 return
             # Only verified entries are eligible in this round. Retain the
             # original, user-approved order for the next official reset.
-            unknown = {
-                e["n"]
-                for e in snapshot["order"]
-                if e.get("unknown")
-                and not (slot_home(e["n"]) / "codex/auth.json").is_file()
-            }
-            launch = min(ready, key=lambda n: n in unknown)
+            ordering = st.get("priority", "auto")
+            now = time.time()
+
+            def renewed(n):
+                if n not in checked:
+                    return (1,)
+                if ordering == "manual":
+                    return (0,)
+                due = st.get("reset_priority", {}).get(str(n), float("inf"))
+                return (0, due, priority(checked[n], ordering, now))
+
+            launch = min(ready, key=renewed)
+            st["reserve_check"] = time.time() + 60 * st["interval"]
+            st.pop("reset_priority", None)
             st.update(
                 current=launch,
                 reason="reset",
@@ -721,6 +799,93 @@ def wait_for_reset(agent, chat, st):
         raise ModelError(0, "Ожидание сброса остановлено. Запрос не отправлен.")
 
 
+def _refresh_reserves(chat, snapshot):
+    """Recheck cyclic reserves independently of the current task. Never change its owner."""
+    interval = snapshot.get("interval")
+    if not interval or not snapshot.get("current"):
+        return
+    now = time.time()
+    with edit(chat) as st:
+        if (
+            st.get("version") != snapshot.get("version")
+            or not st.get("current")
+            or now < st.get("reserve_check", 0)
+        ):
+            return
+        st["reserve_check"] = now + interval * 60
+    for e in snapshot["order"]:
+        n = e["n"]
+        if n in (snapshot["current"], snapshot.get("warm")):
+            continue
+        try:
+            live = load(chat)
+            if live.get("version") != snapshot["version"] or not live.get("current"):
+                return
+            if n in (live["current"], live.get("warm")):
+                continue
+            p = profile(n)
+            if not p or p["key"] != e["key"] or p["blocked"] or not p["linked"]:
+                continue
+            with profile_lease(n):
+                refresh(n, e["key"])
+            if n not in live["spent"]:
+                continue  # never spent: next_reserve will use the fresh reading
+            p = profile(n)
+            with edit(chat) as st:
+                if (
+                    st.get("version") != snapshot["version"]
+                    or not st.get("current")
+                    or n not in st["spent"]
+                ):
+                    continue
+                hold = st.get("holds", {}).get(str(n), {})
+                if not _ready_after_reset(
+                    p, e, dict(st, waiting_since=hold.get("since", now - interval * 60))
+                ):
+                    continue
+                st["spent"] = [v for v in st["spent"] if v != n]
+                st["holds"] = {
+                    k: v for k, v in st.get("holds", {}).items() if k != str(n)
+                }
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ModelError,
+            auth.AuthError,
+            subprocess.SubprocessError,
+        ):
+            continue
+
+
+def _schedule_reserves(chat, st):
+    if (
+        not st.get("interval")
+        or not st.get("current")
+        or time.time() < st.get("reserve_check", 0)
+    ):
+        return
+    key = ("reserve", chat)
+    with _lock:
+        if key in _pending:
+            return
+        _pending.add(key)
+
+    def run():
+        try:
+            _refresh_reserves(chat, st)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with _lock:
+                _pending.discard(key)
+
+    threading.Thread(target=run, daemon=True, name="fh-reserve").start()
+
+
 def pulse(chat):
     """Called by existing UI watch / worker stop loop. Only active Auto chats do I/O."""
     if not shared(chat) or not path(chat).is_file():
@@ -733,6 +898,7 @@ def pulse(chat):
         if st.get("mode") != "auto" or not st.get("current"):
             return
         st = step(chat)
+        _schedule_reserves(chat, st)
         if st.get("reason") == "blocked":
             return
         for entry in st.get("order", []):
@@ -847,6 +1013,13 @@ TEXT_EVENTS = {
     "error",
     "response.queued",
     "rate_limits.updated",
+    "codex.rate_limits",
+    "response.rate_limits.updated",
+    "response.metadata",
+    "response.status",
+    "ping",
+    "keepalive",
+    "response.in_progress.updated",
     "response.output_item.added",
     "response.output_item.done",
     "response.content_part.added",
@@ -1028,7 +1201,16 @@ def attach(agent, chat):
                         raise
                     agent._check_cancel()
                     if unsafe or agent.provider.open_calls(agent.items):
+                        # A tool may be in flight. Never replay it. Retire a
+                        # confirmed exhausted slot so manual resume cannot loop.
                         checkpoint(agent)
+                        if failure == "quota":
+                            step(
+                                chat,
+                                failed=n,
+                                version=version,
+                                deadline=official_reset(exc),
+                            )
                         raise
                     fragment = "".join(draft)
                     if fragment.strip():

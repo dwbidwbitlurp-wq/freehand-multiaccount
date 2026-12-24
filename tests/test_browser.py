@@ -85,10 +85,10 @@ with (
     auto_chat.auth.list_models = lambda token: [{'slug':'mock'}, {'slug':'mock-alias'}]
     sample_time=int(time.time())
     def demo_quota(n):
-        hours,week={1:(None,None),2:(None,None),3:(100,14),4:(47,23),5:(1,14),6:(95,3),7:(None,None)}[n]
+        hours,week={1:(None,None),2:(None,None),3:(100,14),4:(47,23),5:(1,14),6:(95,1),7:(None,None)}[n]
         return dict(n=n,key=str(n),left=min(hours,week) if hours is not None else None,
                     five_hour=hours,week=week,signal=hours is not None,checked=0,
-                    resets={'five_hour':sample_time+{3:7200,4:3600}.get(n,12200), 'week':sample_time+18000} if hours is not None else {},
+                    resets={'five_hour':sample_time+{3:7200,4:3600}.get(n,12200), 'week':sample_time+(8000 if n==6 else 18000)} if hours is not None else {},
                     status='ok' if hours is not None else 'signed_out' if n==7 else 'unlinked',
                     linked=hours is not None,blocked=n==7)
     auto_chat.profile = demo_quota
@@ -276,29 +276,30 @@ window.addEventListener('load',async()=>{
     guide.querySelector('summary').click();
     const all=q('#fh-check-all'),cycle=q('#fh-wait-reset');
     if(!all||all.checked||!cycle||cycle.checked||!q('.fh-interval').disabled)throw Error('wrong defaults');
-    all.click();if(q('.fh-sequence').textContent!=='#3 → #4 → #6 → #5 → #1')throw Error('select all');
+    all.click();if(q('.fh-sequence').textContent!=='#3 → #4 → #1'||q('.fh-waiting').textContent!=='Ждут сброса: #6 → #5')throw Error('select all');
     all.click();cycle.click();if(q('.fh-interval').disabled||q('.fh-route-actions .ink').disabled)throw Error('cycle without reserves');
     q('.fh-interval').value='10';q('.fh-sort[data-key="five_hour_reset"]').click();
-    if(getOrder()!=='4,3,6,5,1,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
+    if(getOrder()!=='4,3,1,6,5,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
     const third=q('.fh-route-line[data-slot="3"]');
     if(third.querySelector('[data-limit="five_hour"]').textContent!=='100%' || third.querySelector('[data-limit="week"]').textContent!=='14%')throw Error('wrong windows');
     if(q('.fh-order').scrollWidth>q('.fh-order').clientWidth+1)throw Error('overflow');
     q('.fh-sort[data-key="week"]').click();
-    if(getOrder()!=='4,3,1,5,6,7')throw Error('week order '+getOrder());
+    if(getOrder()!=='4,3,1,6,5,7')throw Error('week order '+getOrder());
     if(q('.fh-route-line[data-slot="2"]'))throw Error('primary in reserve list');
     const b=q('.fh-route-line[data-slot="1"] input');
     if(b.checked||!q('.fh-route-line[data-slot="7"] input').disabled)throw Error('not opt-in');
     b.click();q('.fh-route-line[data-slot="3"] input').click();q('.fh-route-line[data-slot="4"] input').click();
     q('.fh-route-line[data-slot="3"] button').click();
-    if(getOrder()!=='3,4,1,5,6,7'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
+    if(getOrder()!=='3,4,1,6,5,7'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
     q('.fh-route-line[data-slot="4"] input').click();
     if(q('.fh-sequence').textContent!=='#3 → #1')throw Error('unknown last');
+    all.click();if(!all.checked||!q('.fh-route-line[data-slot="6"] input').checked)throw Error('low-week slot not selected');
     q('.fh-route-actions .ink').click();step++;
   }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
     if(!q('#fh-auto .fh-auto-glow'))throw Error('glow');q('#fh-auto').click();step++;
   }else if(step===302 && q('dialog[open] .fh-route-line')){
-    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #1')throw Error('auto not saved');
-    if(!q('#fh-wait-reset').checked||q('.fh-interval').value!=='10'||!q('#fh-check-all').indeterminate)throw Error('not persisted');
+    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('auto not saved');
+    if(!q('#fh-wait-reset').checked||q('.fh-interval').value!=='10'||!q('#fh-check-all').checked||!q('.fh-route-line[data-slot="6"] input').checked||!q('.fh-waiting').textContent.includes('#6'))throw Error('all not persisted');
     q('.fh-route-close').click();step=304;
   }else if(step===304 && !q('dialog[open]')){
     if(!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');

@@ -27,7 +27,7 @@ with (
     )
     conf = home / ".config/freehand-multi"
     conf.mkdir(parents=True)
-    (conf / "config.env").write_text("FH_SLOT_COUNT=4\n")
+    (conf / "config.env").write_text("FH_SLOT_COUNT=7\n")
     cfg = dict(
         auth="chatgpt",
         model="gpt-6.3-astra",
@@ -37,7 +37,7 @@ with (
         session_titles="off",
         projects={str(work): "trusted"},
     )
-    for i in [3, 4]:
+    for i in [2, 3, 4, 7]:
         d = home / f".freehand-{i}"
         d.mkdir()
         (d / "config.json").write_text(json.dumps(cfg))
@@ -80,7 +80,7 @@ with (
                 linked=True,
                 status="ok",
             )
-            if n in (3, 4)
+            if n in (2, 3, 4, 7)
             else None
         )
 
@@ -149,6 +149,100 @@ with (
         assert before == [(ac.slot_home(n) / "auth.json").read_bytes() for n in (3, 4)]
         print(
             "PASS: HTTP + WS headers and displayed slot match; no cookie, token in body or UI, or writes to either auth store."
+        )
+        # Same shape as a ChatGPT plan quota rejection over a WebSocket.
+        # No tool, no text, service status frames alone must not block handoff.
+        from unittest.mock import Mock
+
+        profile_before = ac.profile
+
+        def quota_profile(n):
+            v = profile_before(n)
+            if n == 7:
+                v.update(
+                    left=None,
+                    week=None,
+                    five_hour=None,
+                    linked=False,
+                    signal=False,
+                    status="unlinked",
+                )
+            if n == 2:
+                v.update(left=28, five_hour=100, week=28, signal=False)
+            return v
+
+        ac.profile = quota_profile
+        ac.preopen = Mock()
+        ac.atomic(
+            ac.path(c.dir),
+            dict(
+                mode="auto",
+                current=7,
+                order=[dict(n=i, key=ac.identity(i)[0], unknown=True) for i in [7, 2]],
+                version="v",
+                spent=[],
+                warm=None,
+            ),
+        )
+        trace = []
+
+        class QuotaSocket(MockSocket):
+            def send_json(self, body):
+                slot = int(self.headers["Authorization"].rsplit("_", 1)[1])
+                assert not any(key.lower() == "cookie" for key in self.headers)
+                assert "fake_" not in json.dumps(body)
+                assert c.state()["studio_wire"]["api_slot"] == slot
+                trace.append(slot)
+                if slot == 7:
+                    self.events = iter(
+                        [
+                            {
+                                "type": "response.created",
+                                "response": {"id": "synthetic"},
+                            },
+                            {"type": "response.in_progress"},
+                            {"type": "codex.rate_limits"},
+                            {
+                                "type": "error",
+                                "sequence_number": 3,
+                                "error": {
+                                    "code": "subscription_sharing_usage_limit_exceeded",
+                                    "type": "invalid_request_error",
+                                    "param": None,
+                                    "message": "synthetic quota",
+                                },
+                            },
+                        ]
+                    )
+                else:
+                    assert slot == 2 and ac.RESUME_NOTE in str(body["input"])
+                    self.events = iter(
+                        [
+                            {
+                                "type": "response.completed",
+                                "response": {
+                                    "status": "completed",
+                                    "output": [],
+                                    "usage": {},
+                                },
+                            }
+                        ]
+                    )
+
+            def recv_json(self):
+                return next(self.events)
+
+        with patch.object(providers._wsclient(), "WebSocket", QuotaSocket):
+            a.steerable = True
+            assert a.call_model()["status"] == "completed"
+        assert (
+            trace == [7, 2]
+            and ac.load(c.dir)["current"] == 2
+            and ac.load(c.dir)["spent"] == [7]
+        )
+        ac.preopen.assert_called_once_with(c.dir, 2)
+        print(
+            "PASS: WebSocket plan rejection on #7 switched directly to cached #2 in the same call."
         )
     finally:
         c.busy = False
