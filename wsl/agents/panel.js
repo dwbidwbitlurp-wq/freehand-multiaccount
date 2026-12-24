@@ -92,6 +92,14 @@ function fhOverview(agents){
   row.replaceChildren(...agents.slice(0,4).map(fhFlower),el('span','',counts || 'Нет задач'));
   row.title=counts;
 }
+function fhStarted(a){
+  const date=new Date(a.started*1000), node=el('time','fh-started');
+  if(!Number.isFinite(date.getTime())||!(a.started>0)){node.hidden=true;return node;}
+  const clock=date.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+  const day=date.toDateString()===new Date().toDateString()?'':date.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' ';
+  node.dateTime=date.toISOString();node.textContent=`Вызов ${day}${clock}`;
+  node.title='Вызов: '+date.toLocaleString('ru-RU');return node;
+}
 function fhAgentTime(a){
   const time=el('span','fh-duration',fhTime(a.seconds));
   time.title=`Начало: ${new Date(a.started*1000).toLocaleString()} · длительность`;
@@ -105,7 +113,8 @@ function fhJobRow(a,sid,mini=false){
   const task=el('span','fh-mini-task',a.status==='running'&&a.step?a.step:a.task);
   task.title=a.task;
   btn.append(fhFlower(a),row,task);
-  if(!mini)btn.append(fhMeta(a));
+  if(mini)task.prepend(fhStarted(a));
+  else {const params=fhMeta(a);params.append(fhStarted(a));btn.append(params);}
   return btn;
 }
 function fhTitle(a){
@@ -132,7 +141,7 @@ const fhReport=guard(async(sid,a)=>{
     const row=el('div','row');row.append(fhButton('btn ink','Закрыть',()=>done(null)));
     const title=el('div','fh-line');title.append(fhTitle(a),fhStatus(a));
     box.setAttribute('aria-label',`Отчёт агента ${a.name}`);
-    box.append(title,fhMeta(a),body,row);
+    const params=fhMeta(a);params.append(fhStarted(a));box.append(title,params,body,row);
   }, 'fh-agent-dialog');
 });
 

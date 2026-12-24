@@ -705,7 +705,7 @@ def run(home):
         ac.step(z, failed=3, version=ac.load(z)["version"], deadline=cutoff)["current"]
         == 4
     )
-    st = ac.step(z, failed=4, version=ac.load(z)["version"])
+    st = ac.step(z, failed=4, version=ac.load(z)["version"], deadline=cutoff + 900)
     with patch.object(time, "time", return_value=st["next_check"] + 1):
         ac._scan(z, st)
         assert ac.waiting(ac.load(z))
@@ -715,6 +715,246 @@ def run(home):
         assert ac.load(z)["current"] == 3
     print(
         "PASS original priority, stop, disabling during scan and official unmetered reset time"
+    )
+    # Simulate several 5 minute rounds in one live turn, including slot 10
+    # without a Codex meter or a provider reset date. Never probe a model.
+    (config / "config.env").write_text("FH_SLOT_COUNT=10\n")
+    ac.slot_home(10).mkdir()
+    ac.atomic(
+        ac.slot_home(10) / "auth.json",
+        {
+            "active": "test",
+            "accounts": {
+                "test": {
+                    "subject": "10",
+                    "refresh_token": "dummy",
+                    "access_token": "demo_10",
+                    "expires_at": time.time() + 90000,
+                }
+            },
+        },
+    )
+    wake = make(51)
+    opts = [dict(checked(n), unknown=True) for n in (3, 10)]
+    ac.options(
+        wake,
+        cfg,
+        dict(mode="auto", action="save", order=opts, priority="manual", interval=5),
+    )
+    first = ac.load(wake)
+    ac.step(wake, failed=3, version=first["version"])
+    sleepy = ac.step(wake, failed=10, version=first["version"])
+    assert ac.waiting(sleepy)
+    shown = ac.options(wake, cfg, dict(action="get"))
+    assert shown["primary"] == 3 and shown["retryable"] == [3, 10]
+    # Opening this chat from another profile and editing priority must not add
+    # that window to the queue or immediately retry the exhausted account.
+    original_due = sleepy["next_check"]
+    ac.options(
+        wake,
+        cfg,
+        dict(
+            action="save",
+            mode="auto",
+            interval=5,
+            priority="manual",
+            version=sleepy["version"],
+            primary=opts[0],
+            expected_current=None,
+            order=opts[1:],
+        ),
+    )
+    sleepy = ac.load(wake)
+    assert ac.waiting(sleepy) and sleepy["next_check"] == original_due
+    assert [r["n"] for r in sleepy["order"]] == [3, 10]
+    calls2, reads = [], []
+    agents3 = [fake_agent(wake, j) for j in (52, 53, 54)]
+    for agent in agents3:
+        agent.save_transcript()
+        agent.load_transcript_if_edited = lambda **kw: reads.append(True)
+        agent._sleep = lambda t: time.sleep(0.01)
+
+    def retry_unknown(token, kind):
+        g = ac.load(wake)["generation"]
+        calls2.append((g, token))
+        if token == "demo_10" and g == 3:
+            return {"model": "test", "output": []}
+        if token == "demo_3" and g == 2:
+            raise HTTPStatusError(503, '{"error":{"code":"unavailable"}}')
+        raise HTTPStatusError(429, '{"error":{"code":"usage_limit_reached"}}')
+
+    for agent in agents3:
+        agent._send_request = retry_unknown
+    clock = [time.time()]
+
+    def scan_with_clock(c, snap):
+        if clock[0] >= snap["next_check"]:
+            ac._scan(c, snap)
+
+    with (
+        patch.object(time, "time", lambda: clock[0]),
+        patch.object(ac, "schedule_scan", scan_with_clock),
+        ThreadPoolExecutor(3) as pool,
+    ):
+        jobs = [pool.submit(agent.call_model) for agent in agents3]
+        try:
+            for i in range(3):
+                end = time.monotonic() + 5
+                while time.monotonic() < end:
+                    snap = ac.load(wake)
+                    if ac.waiting(snap) and snap.get("generation", 0) == i:
+                        break
+                    for job in jobs:
+                        if job.done():
+                            job.result()
+                    time.sleep(0.01)
+                assert ac.waiting(snap) and (
+                    not i or snap["next_check"] == clock[0] + 300
+                )
+                clock[0] = snap["next_check"] - 0.01
+                time.sleep(0.04)
+                assert ac.waiting(ac.load(wake)) and len(calls2) == i * 2
+                clock[0] += 0.02
+            for job in jobs:
+                assert job.result(timeout=5)["model"] == "test"
+        finally:
+            for agent in agents3:
+                agent.cancel()
+    assert not reads and not opened
+    assert calls2 == [
+        (1, "demo_3"),
+        (1, "demo_10"),
+        (2, "demo_3"),
+        (2, "demo_10"),
+        (3, "demo_3"),
+        (3, "demo_10"),
+        (3, "demo_10"),
+        (3, "demo_10"),
+    ], calls2
+    assert ac.load(wake)["current"] == 10 and not ac.load(wake)["trial"]
+    assert not ac.load(wake)["skipped"]
+    assert (
+        ac.step(wake, failed=10, version=ac.load(wake)["version"], generation=1)[
+            "current"
+        ]
+        == 10
+    )
+    print(
+        "PASS repeated meterless cycles: three workers, slot 10 recovers, no early probes/reloaded contexts"
+    )
+
+    # An error in the meter must not unselect a previously chosen account.
+    cache(1, None, "denied")
+    cache(2, 0)
+    temp = make(55)
+    loop(temp, 5, (1, 2))
+    snap = ac.load(temp)
+    assert ac.waiting(snap)
+    row = ac.options(temp, cfg, dict(action="get"))["rows"][0]
+    assert row["available"] and row["selected"] and row["blocked"]
+    with (
+        patch.object(time, "time", return_value=snap["next_check"] + 1),
+        patch.object(ac, "refresh", lambda n, key: cache(n, 80)),
+    ):
+        ac._scan(temp, snap)
+        assert ac.load(temp)["current"] == 1 and not ac.load(temp)["skipped"]
+    print(
+        "PASS temporary meter error remains checked; later success clears stale status"
+    )
+    cache(2, 90)
+    loop(temp, 5, (3, 4, 2))
+    assert ac.next_reserve(ac.load(temp), 3) == 4
+    print("PASS manual unknown before metered reserve")
+    # A newly signed-in account in slot 10 cannot receive the waiting chat.
+    snap = ac.load(wake)
+    ac.step(wake, failed=10, version=snap["version"])
+    snap = ac.load(wake)
+    assert ac.waiting(snap)
+    login = ac.slot_home(10) / "auth.json"
+    data = json.loads(login.read_bytes())
+    data["accounts"]["test"]["subject"] = "different"
+    ac.atomic(login, data)
+    with patch.object(
+        time, "time", return_value=max(clock[0] + 302, snap["next_check"] + 1)
+    ):
+        ac._scan(wake, snap)
+        assert 10 in ac.load(wake)["spent"] and ac.load(wake)["current"] == 3
+    print("PASS replacement account excluded after wait")
+    (config / "config.env").write_text("FH_SLOT_COUNT=4\n")
+    # Reading an open picker must never fetch usage or visit a transcript.
+    import tracemalloc
+    import gc
+
+    reads = []
+    raw_read = Path.read_bytes
+
+    def tracked(path):
+        if path.name in ("transcript.json", "journal.jsonl", "fh-handoff.json"):
+            reads.append(path.name)
+        return raw_read(path)
+
+    with (
+        patch.object(ac, "refresh", side_effect=AssertionError("meter poll from UI")),
+        patch.object(Path, "read_bytes", tracked),
+        patch.dict(
+            ac.limits(), fetch_codex_limits=lambda *a, **kw: reads.append("model")
+        ),
+    ):
+
+        def batch():
+            for _ in range(60):
+                ac.options(z, cfg, {"action": "get"})
+            gc.collect()
+            return tracemalloc.get_traced_memory()[0]
+
+        tracemalloc.start()
+        first_mem = batch()
+        last_mem = batch()
+        tracemalloc.stop()
+        assert not reads and last_mem - first_mem < 256 * 1024
+    print(
+        "PASS 120 cache-only UI reads; retained Python bytes in second batch:",
+        last_mem - first_mem,
+    )
+    with patch.object(
+        threading.Thread, "start", side_effect=RuntimeError("no resources")
+    ):
+        ac._pending.add(z)
+        ac._launch(z, "unused", lambda: None)
+        assert z not in ac._pending
+    print("PASS startup failure releases scanner guard")
+    # The manual check is atomic across windows and cannot shorten an
+    # explicit provider deadline. Without a meter it only wakes the live task.
+    nowchat = make(76)
+    loop(nowchat, 5, (3, 4))
+    version = ac.load(nowchat)["version"]
+    ac.step(nowchat, failed=3, version=version, deadline=time.time() + 1800)
+    ac.step(nowchat, failed=4, version=version)
+    due = ac.load(nowchat)["next_check"]
+
+    def click(i):
+        try:
+            ac.options(
+                nowchat, cfg, dict(action="check_now", version=version, next_check=due)
+            )
+        except ValueError:
+            return False
+        return True
+
+    with patch.object(ac, "schedule_scan") as jobs, ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(click, range(8))) == 1 and jobs.call_count == 1
+    ac._scan(nowchat, ac.load(nowchat))
+    assert ac.load(nowchat)["current"] == 4
+    ac.step(nowchat, failed=4, version=version)
+    due = ac.load(nowchat)["next_check"]
+    assert not click(1)
+    with (
+        patch.object(time, "time", return_value=time.time() + 61),
+        patch.object(ac, "schedule_scan") as jobs,
+    ):
+        assert click(1) and jobs.call_count == 1
+    print(
+        "PASS manual scan: 1/8 simultaneous clicks, cooldown, official deadline respected"
     )
     # Old high levels cannot override a newer explicit quota response.
     cache(1, 80)

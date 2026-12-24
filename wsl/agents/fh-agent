@@ -205,12 +205,27 @@ def watch(agent, d, fd, journal, parent, job):
     if fd >= 0:
         poll.register(fd, select.POLLIN)
     check = 0
+    following_host = False
     while True:
         if getattr(agent, '_fh_routed', False) and time.monotonic() >= check:
             import auto_chat
             auto_chat.pulse(parent)
             check = time.monotonic() + 1
-        if poll.poll(300) or (d / "stop").exists() or not d.is_dir():
+        owner_gone = poll.poll(300)
+        if (owner_gone and getattr(agent, '_fh_waiting', False)
+                and not following_host and os.getenv('FH_AGENT_HOST', '').isdigit()):
+            # A foreground bash call may time out during a long quota wait.
+            # Follow the same server as a background job, never an orphan;
+            # explicit stop, journal interrupts and host shutdown still win.
+            host_fd = owner_fd(True)
+            if host_fd >= 0:
+                poll.unregister(fd)
+                os.close(fd)
+                fd = host_fd
+                poll.register(fd, select.POLLIN)
+                following_host = True
+                owner_gone = poll.poll(0)
+        if owner_gone or (d / "stop").exists() or not d.is_dir():
             agent.cancel()
             return
         # Stop follows only the turn that created this job. A later turn in

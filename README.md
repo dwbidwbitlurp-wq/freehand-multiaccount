@@ -135,7 +135,7 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 Open a shared web chat, select **Авто** next to the model, check the reserve profiles, order them with ↑ ↓ and press **Включить авто**. This is off by default and requires direct ChatGPT sign-in via OpenAI Responses. Each chat has its own queue. Different chats can use the same profile concurrently. Studio and terminal Quick Start are unchanged.
 
-The primary profile is separate. Checkboxes and arrows only change reserves. Selected profiles without readings come last when saved. When the window and request differ, **Окно #4 · API #3** means the current request uses profile 3’s credentials; **Далее #3** indicates the next planned profile. Window 3 need not be open. Chrome storage is separate, but the selected account receives the shared conversation context.
+The primary profile is separate. Checkboxes and arrows only change reserves. In the default priority mode unmetered profiles follow ready profiles. Manual order works for any row, even while waiting. When the window and request differ, **Окно #4 · API #3** means the current request uses profile 3’s credentials; **Далее #3** indicates the next planned profile. Window 3 need not be open. Chrome storage is separate, but the selected account receives the shared conversation context.
 
 **Приоритет** defaults to eligible profiles with a full five-hour balance, followed by the nearest five-hour reset and then unmetered profiles. Click a period or **Сброс** to change the sort, or use the arrows for manual order. The selected mode persists. Older queues without a saved mode use **Приоритет**.
 
@@ -151,7 +151,13 @@ The primary profile is separate. Checkboxes and arrows only change reserves. Sel
 
 **Все** selects all connected reserves, including those waiting for reset. Cyclic mode also checks those reserves while another profile is working. Verified renewals re-enter the pool without manual selection. **Сброс** sorts by the closest reset for that period. Confirm the red **Выключить авто** button to clear the queue and stop waiting. With Auto off each agent uses its original server account. Account pinning has been removed.
 
-During activity or viewing, meters update about every 10 seconds subject to provider backoff. Network failures, denied access and generic HTTP 429 are not proof of exhausted quota. Unavailable logins are skipped. A single pass stops at the end of the queue. **Ждать сброса** checks selected profiles every 5 or 10 minutes. A spent unmetered profile requires an explicit provider reset timestamp for reuse. No model probes.
+The open Auto dialog reads local cache every 10 seconds and listens for chat state changes. It never polls the provider itself. Active and prepared meters update independently, respecting provider backoff. A meter is optional. Temporary failures keep the checkbox selected. Never substitute a different identity when a slot is reused.
+
+A single pass ends with the queue. **Ждать сброса** starts the next pass 5 or 10 minutes after exhaustion. Metered profiles need a fresh available reading. For selected unmetered accounts, try the actual pending task in the next round, never before a provider-supplied reset time. This sends context and can incur usage; there are no synthetic model probes. An explicit quota rejection can advance to the next authorized profile without another five-minute pause when safe. Sign in again to restore an expired login. Access denials, generic HTTP 429 and ambiguous tool events are not proof of exhaustion and may stop a turn.
+
+**Проверить сейчас** runs one pass over the saved queue while waiting. The server allows one manual check per minute per chat across all windows. Provider reset deadlines still apply.
+
+No fixed cycle count applies to a live turn. Stop cancels the turn; disabling Auto ends the wait. Keep the original server running. Agent start times are shown in the preview, drawer and report; hover for the date and seconds.
 
 **Keep the original server running.** Each agent saves a local recovery point at `.state/fh-handoff.json` on handoff. Public text interrupted by an explicit quota failure can be continued, but ambiguous tool events are not automatically replayed. Data never sent by the service cannot be recovered. Select authorized accounts only: each may receive the working context and incur usage.
 
