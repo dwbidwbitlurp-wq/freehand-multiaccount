@@ -65,16 +65,16 @@ function fhDrawRecovery(send, typed) {
   if(!visible)return;
   button.disabled=moving;
   button.textContent=moving?'Отправка…':fhFollow?'Отменить ожидание':after?'После ответа':
-    transfer?(typeof fhChooseRoute==='function'?'Продолжать здесь':'Прервать и продолжить здесь'):'Продолжить безопасно';
+    transfer?(typeof fhChooseRoute==='function'?'Настроить авто':'Прервать и продолжить здесь'):'Продолжить безопасно';
   button.title=fhFollow?'Оставить текст черновиком':after?`Отправить отсюда после завершения ответа #${a.source}`:
-    transfer?'Изменить профиль следующих запросов без остановки работы':
+    transfer?'Открыть настройки очереди этого чата':
     'Продолжить после ошибки с проверкой уже выполненных действий';
 }
 async function fhRecover(){
   const sid=view.session,a=view.state?.fh_action;
   if(fhMoving||!sid||!a||view.sending)return;
   const transfer=a.kind==='transfer';
-  if(transfer && typeof fhChooseRoute==='function'){await fhChooseRoute(true);return;}
+  if(transfer && typeof fhChooseRoute==='function'){await fhChooseRoute();return;}
   if(transfer && !await confirmDialog(`Передать задачу из #${a.source}?`,
     'Freehand запросит остановку предыдущего ответа и его помощников. Только после подтверждения он продолжит чат с моделью этого профиля. Уже выполненные действия не отменяются.', 'Остановить и продолжить'))return;
   if(view.session!==sid || view.state?.fh_action?.revision!==a.revision || fhMoving || $('input').value.trim() || view.images.length || view.files.length || pendingAttachments().length)return;

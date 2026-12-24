@@ -145,13 +145,15 @@ The **5 ч** and **Неделя** columns show separate remaining percentages. E
 | Current: 10% or less over 5h or 2% or less weekly | Preload the same chat in the reserve profile without interrupting the reply. |
 | 5% or less over 5h or 1% or less weekly | Route subsequent calls from the main agent and helpers to the reserve. |
 | Quota updates lost after preload | Switch without waiting for the threshold. |
-| A profile without a meter was selected manually | On an explicit quota-exhaustion response, try the next profile if no output has started. |
+| Unknown or delayed meter | An explicit quota-exhaustion response can advance to the next selected profile. |
 
-While the chat is open or working, Auto checks linked current and reserve meters about every 10 seconds, sharing results between chats. Slow responses and service backoff can extend the interval. This is separate from the **ChatGPT plan** display and the FH Menu minute timer. Network errors, denied access and a generic HTTP 429 are not proof of exhausted quota. At the end of the queue, review the profiles and select **Запустить заново** to restart it.
+**Все** selects eligible reserves. **Сброс** sorts by the closest reset for that period. Confirm the red **Выключить авто** button to clear the queue and stop waiting. With Auto off each agent uses its original server account. Account pinning has been removed.
 
-**Keep the original server running.** Processes and commands stay where they started. Routing changes between model calls, not mid-stream. Helpers do not need to be recreated. A partial response is not automatically replayed. Only select accounts you are authorized to use: each selected account may receive the corresponding agent's working context and incur usage.
+During activity or viewing, meters update about every 10 seconds subject to provider backoff. Network failures, denied access and generic HTTP 429 are not proof of exhausted quota. Unavailable logins are skipped. A single pass stops at the end of the queue. **Ждать сброса** checks selected profiles every 5 or 10 minutes. A spent unmetered profile requires an explicit provider reset timestamp for reuse. No model probes.
 
-**Manual handoff.** In another profile, **Продолжать здесь** pins future requests to that profile instead of the queue. Type a plain-text follow-up and choose **После ответа** to send it once after the current turn succeeds, using the active routing settings. Keep the tab open. An error or stop leaves the text in the draft.
+**Keep the original server running.** Each agent saves a local recovery point at `.state/fh-handoff.json` on handoff. Public text interrupted by an explicit quota failure can be continued, but ambiguous tool events are not automatically replayed. Data never sent by the service cannot be recovered. Select authorized accounts only: each may receive the working context and incur usage.
+
+**Another window.** **Настроить авто** opens settings without changing accounts. Type a plain-text follow-up and choose **После ответа** to send it once after the current turn succeeds, using the active routing settings. Keep the tab open. An error or stop leaves the text in the draft.
 
 ### Model and reasoning effort
 

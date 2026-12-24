@@ -148,6 +148,18 @@ def run(home):
     print(
         "PASS: primary separate from reserve at 8%, no duplicate preopen, stale dialog rejected"
     )
+    ac.atomic(
+        ac.path(a), dict(mode="pin", current=2, version="old", order=[checked(2)])
+    )
+    assert ac.load(a) == {"mode": "off", "version": "old"}
+    try:
+        setup(a, (1,), "pin")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("legacy override accepted")
+    setup(a, (), "off")
+    print("PASS: stale pins ignored and old UI requests rejected")
     # Different entry and continuation thresholds. Windows deliberately reversed.
     cache(1, 100, week=14)
     cache(2, 95, week=3.9)
@@ -278,9 +290,11 @@ def run(home):
         assert body["model"] == cfg["model"] and body["reasoning"] == {
             "effort": "xhigh"
         }
-        assert (
-            body["input"][-1]["output"] == "finished once" and len(body["input"]) == 3
-        )
+        original = body["input"]
+        if token == "demo_4":
+            assert ac.RESUME_NOTE in str(original[-1])
+            original = original[:-1]
+        assert original[-1]["output"] == "finished once" and len(original) == 3
         traces[ag].append(token)
         if token == "demo_3":
             barrier.wait(timeout=5)
@@ -323,7 +337,12 @@ def run(home):
         def reject(token, kind):
             called.append(token)
             if partial:
-                ag._on_stream("response.output_text.delta", {"delta": "partial"})
+                ag._on_stream(
+                    "response.output_item.added", {"item": {"type": "function_call"}}
+                )
+                ag._on_stream(
+                    "response.function_call_arguments.delta", {"delta": "unfinished"}
+                )
             raise HTTPStatusError(http, json.dumps({"error": {"code": code}}))
 
         ag._send_request = reject
@@ -349,13 +368,13 @@ def run(home):
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(ag.call_model)
         assert in_flight.wait(3)
-        setup(a, (1,), "pin")
+        setup(a, (1, 2))
         release.set()
         assert future.result()["model"] == "unchanged"
     ag.call_model()
     assert calls == ["demo_4", "demo_1"]
     print(
-        "PASS live switch keeps in-flight response; 403, generic 429 and partial output are never replayed"
+        "PASS live switch keeps in-flight response; 403, generic 429 and ambiguous tool events are never replayed"
     )
     setup(a, (3, 4))
     calls.clear()
@@ -373,6 +392,237 @@ def run(home):
         else:
             raise AssertionError("retry after exhaustion")
     assert calls == ["demo_3", "demo_4"] and not ac.load(a)["current"]
+    # Public text cut off by a quota boundary becomes an assistant fragment.
+    # It survives reload; the one-off instruction is not a permanent user turn.
+    interrupted = make(26)
+    setup(interrupted, (1, 2))
+    worker = fake_agent(interrupted, 27)
+    worker.items[0]["content"] = [
+        {"type": "input_text", "text": "job"},
+        {"type": "input_image", "image_url": "data:image/png;base64,QQ=="},
+    ]
+    worker.save_transcript()
+    worker.save_meta()
+    parts = []
+
+    def restart_text(token, kind):
+        parts.append(token)
+        if token == "demo_1":
+            worker._on_stream("response.created", {})
+            worker._on_stream(
+                "response.output_item.added",
+                {"item": {"type": "message", "role": "assistant"}},
+            )
+            worker._on_stream("response.output_text.delta", {"delta": "Часть "})
+            worker._on_stream("response.output_text.delta", {"delta": "ответа"})
+            raise HTTPStatusError(429, '{"error":{"code":"usage_limit_reached"}}')
+        body = Responses().body(worker, True)["input"]
+        assert (
+            body[-2]["role"] == "assistant"
+            and body[-2]["content"][0]["text"] == "Часть ответа"
+        )
+        assert "input_image" in str(body) and ac.RESUME_NOTE in str(body[-1])
+        assert (
+            body[-3]["output"] == "finished once"
+            and str(body).count("finished once") == 1
+        )
+        return {"model": "server", "output": []}
+
+    worker._send_request = restart_text
+    assert worker.call_model()["model"] == "server" and parts == ["demo_1", "demo_2"]
+    copy = worker.state_dir / "fh-handoff.json"
+    content = copy.read_bytes()
+    assert "Часть ответа" in content.decode() and ac.RESUME_NOTE not in content.decode()
+    assert (copy.stat().st_mode & 0o077) == 0
+    failed = Agent(worker.h)
+    failed.log_to_stderr = False
+    assert failed.start()
+    assert failed.items == json.loads(content)["items"]
+    assert sum("Часть ответа" in str(x) for x in failed.items) == 1
+    with patch("os.replace", side_effect=OSError("full")):
+        try:
+            ac.checkpoint(worker)
+        except ModelError:
+            pass
+        else:
+            raise AssertionError("missing error on disk full")
+    assert copy.read_bytes() == content and not list(copy.parent.glob(".fh-handoff-*"))
+    print(
+        "PASS: assistant fragment, attachment and completed tools restored exactly once; failed write preserves checkpoint"
+    )
+    # Synthetic time, independent agents and a mocked meter: no real tokens,
+    # browser, waits for service resets, or model probes.
+    from freehand.runtime.agent import Cancelled
+
+    def loop(chat, minutes=5, order=(1, 2)):
+        return ac.options(
+            chat,
+            cfg,
+            dict(
+                action="save",
+                mode="auto",
+                interval=minutes,
+                version=ac.load(chat).get("version"),
+                order=[dict(checked(n), unknown=n in (3, 4)) for n in order],
+            ),
+        )
+
+    z = make(21)
+    cache(1, 0)
+    cache(2, 0)
+    result = loop(z, 10)
+    waiting = ac.load(z)
+    assert (
+        ac.waiting(result) and waiting["next_check"] == waiting["waiting_since"] + 600
+    )
+    assert not ac.waiting(ac.load(a))
+    # A worker cannot wake the queue early or use a stale response.
+    seen = []
+    with patch.object(ac, "refresh", lambda n, key: seen.append(n)):
+        ac._scan(z, waiting)
+        assert not seen
+        with patch.object(time, "time", return_value=waiting["next_check"] + 1):
+            ac._scan(z, waiting)
+            assert seen == [1, 2] and ac.waiting(ac.load(z))
+    try:
+        loop(z, 1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unsafe interval")
+    # Exhaustion and recovery keep the same call alive. Both workers share
+    # one scan, a bad first meter cannot suppress the second.
+    cache(1, 0)
+    cache(2, 0)
+    loop(z, 5)
+    st = ac.load(z)
+    assert st["next_check"] == st["waiting_since"] + 300
+    opened.clear()
+    seen.clear()
+    sent = []
+    agents2 = [fake_agent(z, j) for j in (22, 23)]
+    reached = threading.Event()
+
+    def restored(n, key):
+        seen.append(n)
+        if n == 1:
+            raise OSError("synthetic unavailable meter")
+        cache(n, 91)
+
+    def answered(agent, token, kind):
+        sent.append(token)
+        assert token == "demo_2" and ac.RESUME_NOTE in str(agent.items[-1])
+        assert agent.items[-2]["output"] == "finished once"
+        return {"model": "server-snapshot", "output": []}
+
+    for w in agents2:
+        w._send_request = lambda token, kind, a=w: answered(a, token, kind)
+        w._sleep = lambda t: (reached.set(), time.sleep(0.03))
+    with patch.object(ac, "refresh", restored), ThreadPoolExecutor(2) as pool:
+        pending = [pool.submit(w.call_model) for w in agents2]
+        try:
+            assert reached.wait(2)
+            assert not seen and not sent
+            with ac.edit(z) as dest:
+                dest["next_check"] = time.time() - 0.1
+            for future in pending:
+                assert future.result(timeout=3)["model"] == "server-snapshot"
+        finally:
+            for w in agents2:
+                w.cancel()
+    assert seen == [1, 2] and sent == ["demo_2", "demo_2"] and opened == [(z.name, 2)]
+    assert all(ac.RESUME_NOTE not in str(w.items) for w in agents2)
+    print(
+        "PASS 5/10 minute waiting, one scan for two live callers, broken first meter, no probes, one-shot note"
+    )
+    # Preserve the initial order after a complete cycle, skip unavailable and
+    # never let a slow scan revive a disabled queue.
+    cache(1, 0)
+    cache(2, 0)
+    loop(z, 5, (2, 1))
+    st = ac.load(z)
+    with (
+        patch.object(time, "time", return_value=st["next_check"] + 1),
+        patch.object(ac, "refresh", lambda n, key: cache(n, 80)),
+    ):
+        ac._scan(z, st)
+        assert ac.load(z)["current"] == 2
+    cache(1, 0)
+    cache(2, 0)
+    loop(z)
+    st = ac.load(z)
+
+    def disable(n, key):
+        setup(z, (), "off")
+        cache(n, 90)
+
+    with (
+        patch.object(time, "time", return_value=st["next_check"] + 1),
+        patch.object(ac, "refresh", disable),
+    ):
+        ac._scan(z, st)
+        assert ac.load(z)["mode"] == "off"
+    cache(1, 0)
+    cache(2, 0)
+    loop(z)
+    w = fake_agent(z, 24)
+    with ThreadPoolExecutor(1) as pool:
+        f = pool.submit(w.call_model)
+        time.sleep(0.1)
+        w.cancel()
+        try:
+            f.result(timeout=2)
+        except Cancelled:
+            pass
+        else:
+            raise AssertionError("not cancelled")
+    # Unknown balance: official server reset time is honored, no probing.
+    loop(z, 5, (3, 4))
+    cutoff = time.time() + 540
+    assert (
+        ac.step(z, failed=3, version=ac.load(z)["version"], deadline=cutoff)["current"]
+        == 4
+    )
+    st = ac.step(z, failed=4, version=ac.load(z)["version"])
+    with patch.object(time, "time", return_value=st["next_check"] + 1):
+        ac._scan(z, st)
+        assert ac.waiting(ac.load(z))
+    st = ac.load(z)
+    with patch.object(time, "time", return_value=st["next_check"] + 1):
+        ac._scan(z, st)
+        assert ac.load(z)["current"] == 3
+    print(
+        "PASS original priority, stop, disabling during scan and official unmetered reset time"
+    )
+    # Old high levels cannot override a newer explicit quota response.
+    cache(1, 80)
+    cache(2, 0)
+    loop(z)
+    st = ac.step(z, failed=1, version=ac.load(z)["version"])
+    with (
+        patch.object(time, "time", return_value=st["next_check"] + 1),
+        patch.object(ac, "refresh", lambda n, key: cache(n, 80 if n == 1 else 0)),
+    ):
+        ac._scan(z, st)
+        assert ac.waiting(ac.load(z))
+    cache(1, 70)
+    cache(2, 80)
+    setup(z, (1, 2))
+    w = fake_agent(z, 25)
+    record = []
+
+    def login_failed(token, kind):
+        record.append(token)
+        if token == "demo_1":
+            raise ac.auth.NeedLogin("expired")
+        return {"model": "test", "output": []}
+
+    w._send_request = login_failed
+    assert w.call_model()["model"] == "test" and record == ["demo_1", "demo_2"]
+    assert ac.load(z)["skipped"] == [1]
+    print(
+        "PASS no rapid retries of rejected quotas; expired login skipped before any output"
+    )
     setup(a, (3, 4))
     ac.atomic(ac.slot_home(3) / "auth.json", {})
     try:
@@ -381,7 +631,7 @@ def run(home):
         pass
     else:
         raise AssertionError("replaced account")
-    assert len(calls) == 2
+    assert calls == ["demo_3", "demo_4", "demo_4"] and ac.load(a)["skipped"] == [3]
     print("PASS exhausted queue stops, no cycling or use of replaced identities")
     cache(1, 80, age=40)
     info = ac.profile(1)

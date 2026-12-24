@@ -35,12 +35,12 @@ def catalog(cfg, chat=None, *, source=False):
         if auto_chat.supported(cfg):
             st = auto_chat.load(chat) if chat and shared(chat) else {}
             account = slot()
-            if st.get("mode") in ("auto", "pin"):
+            if st.get("mode") == "auto":
                 account = st.get("current")
                 if not account:
                     raise ValueError("Очередь исчерпана.")
             with auto_chat.profile_lease(account):
-                if st.get("mode") in ("auto", "pin"):
+                if st.get("mode") == "auto":
                     expected = next(r["key"] for r in st["order"] if r["n"] == account)
                     if auto_chat.identity(account)[0] != expected:
                         raise ValueError("Аккаунт изменился.")
