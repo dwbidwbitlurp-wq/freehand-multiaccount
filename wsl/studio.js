@@ -1,3 +1,35 @@
+// A pending choice and the request already on the wire are independent.
+function studioPaintWire() {
+  const s = view.state, chip = $('model'), pop = document.querySelector('.studio-fast');
+  const wire = s && s.id === view.session && (s.busy || s.elsewhere) ? s.studio_wire : null;
+  const value = wire?.reported || wire?.sent;
+  const different = wire?.model && wire.model !== modelNow();
+  const pending = s?.pending?.reasoning_effort;
+  const prefix = !wire?.live ? 'Последний запрос' : wire.reported ? 'Ответ API' : 'В запросе';
+  const line = wire ? `${prefix}: ${value || 'effort не задан'}${different ? ' · ' + wire.model : ''}` : '';
+  const after = pending && pending !== value ? `После завершения: ${pending}` : '';
+  const title = [line, wire?.reported && wire.sent !== value ? `Запрошено: ${wire.sent || 'не задано'}` : '', after && `После завершения работы и сообщений в очереди: ${pending}`].filter(Boolean).join('\n');
+  const mode = value ? (wire.live ? 'live' : 'last') : '';
+  if (chip) {
+    if (!chip.dataset.studioTooltip || chip.title !== chip.dataset.studioTooltip) chip.dataset.studioBase = chip.title;
+    chip.title = chip.dataset.studioTooltip = [title, chip.dataset.studioBase].filter(Boolean).join('\n');
+  }
+  if (!pop) return;
+  const info = pop.querySelector('.studio-wire-info');
+  if (!info) return;
+  info.hidden = !wire && !after;
+  info.textContent = [line, after].filter(Boolean).join(' · ');
+  info.title = title;
+  info.dataset.studioWire = mode;
+  for (const dot of pop.querySelectorAll('[data-level]')) {
+    const mark = !different && dot.dataset.level === value ? mode : '';
+    dot.dataset.studioWire = mark;
+    dot.title = dot.dataset.label + (mark ? ` · ${line}` : '');
+    dot.setAttribute('aria-label', dot.title);
+  }
+}
+window.addEventListener('freehand-state', studioPaintWire);
+
 // The compact view doesn't fetch or render the catalog. The model name opens it.
 function studioEffort() {
   syncModels();
@@ -32,7 +64,7 @@ function studioEffort() {
   const sub = el("span", "studio-model-label");
   sub.append(el("span", "", modelLabel(model)), icon("chev"));
   name.append(level, sub);
-  header.append(glyph("M13 2 3 14h8l-1 8L21 9h-9z"), name);
+  header.append(name);
   const controls = el("div", "studio-controls"), rail = el("div", "studio-rail");
   controls.setAttribute("role", "group");
   controls.setAttribute("aria-label", "Reasoning effort");
@@ -130,7 +162,15 @@ function studioEffort() {
     event.preventDefault();
     buttons[next]?.focus();
   });
+  for (const step of steps) {
+    step.node.dataset.level = step.value;
+    step.node.dataset.label = step.node.title;
+  }
+  const info = el('div', 'studio-wire-info');
+  info.setAttribute('role','status');
+  pop.append(info);
   document.body.append(pop);
+  studioPaintWire();
   const box = anchor.getBoundingClientRect();
   const left = Math.max(8, Math.min((box.left + box.right - pop.offsetWidth) / 2, innerWidth - pop.offsetWidth - 8));
   pop.style.left = `${Math.round(left)}px`;

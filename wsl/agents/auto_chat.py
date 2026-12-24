@@ -17,6 +17,7 @@ from freehand.runtime import auth
 from freehand.runtime.agent import ModelError, plan_signs
 
 PREFETCH, SWITCH, EVERY = 10, 5, 10
+WEEK_ENTER, WEEK_PREFETCH, WEEK_SWITCH = 4, 2, 1
 BAD = {
     "signed_out",
     "denied",
@@ -101,17 +102,41 @@ def profile(n):
         actual = str(row.get("codex_email") or "").strip().casefold()
         if actual and email and actual != email:
             state = "mismatch"
+        windows = row.get("windows") or []
         values = [
             float(w["remaining_percent"])
-            for w in row.get("windows", [])
+            for w in windows
             if w.get("remaining_percent") is not None
         ]
         left = min(values) if values and all(0 <= f <= 100 for f in values) else None
+        # Classify by duration, not position. A missing window is not 0%.
+        by_duration = {}
+        other = []
+        if left is not None and state not in BAD and state != "mismatch":
+            for w in windows:
+                mins = w.get("minutes")
+                if w.get("remaining_percent") is None:
+                    continue
+                if mins not in (300, 10080):
+                    other.append(float(w["remaining_percent"]))
+                else:
+                    by_duration[mins] = min(
+                        by_duration.get(mins, 100), float(w["remaining_percent"])
+                    )
+        measured = checked if state == "ok" else row.get("last_ok")
         signal = state == "ok" and left is not None and 0 <= age < 2 * EVERY
         return dict(
             n=n,
             key=key,
             left=left,
+            five_hour=by_duration.get(300),
+            week=by_duration.get(10080),
+            other=min(other, default=None),
+            stale=bool(row.get("stale")),
+            measured=measured,
+            age=max(0, int(time.time() - measured))
+            if isinstance(measured, (int, float))
+            else None,
             signal=signal,
             checked=checked,
             status=state,
@@ -122,10 +147,26 @@ def profile(n):
         return None
 
 
-def pickable(p, entry):
+def low_windows(p, *, switch=False):
+    short = SWITCH if switch else PREFETCH
+    weekly = WEEK_SWITCH if switch else WEEK_PREFETCH
+    return [
+        name
+        for name, threshold in (
+            ("five_hour", short),
+            ("week", weekly),
+            ("other", short),
+        )
+        if p.get(name) is not None and p[name] <= threshold
+    ]
+
+
+def pickable(p, entry, *, entering=True):
     if not p or p["blocked"] or p["key"] != entry["key"]:
         return False
-    if p["left"] is not None and p["left"] <= SWITCH:
+    if low_windows(p, switch=True):
+        return False
+    if entering and p.get("week") is not None and p["week"] < WEEK_ENTER:
         return False
     return (
         p["signal"] or entry.get("unknown") or (p["linked"] and p["left"] is not None)
@@ -184,6 +225,7 @@ def options(chat, cfg, body):
                 raise ValueError(
                     "Настройки уже изменились в другом окне. Откройте их ещё раз."
                 )
+            previous = st.get("current") or slot()
             st.clear()
             if chosen:
                 st.update(
@@ -192,6 +234,7 @@ def options(chat, cfg, body):
                     version=uuid.uuid4().hex,
                     reason="selected",
                     current=chosen[0]["n"],
+                    entering=chosen[0]["n"] != previous,
                     warm=None,
                     spent=[],
                 )
@@ -213,6 +256,10 @@ def options(chat, cfg, body):
             out.append(
                 dict(
                     p,
+                    reserve_low=bool(
+                        low_windows(p, switch=True)
+                        or (p.get("week") is not None and p["week"] < WEEK_ENTER)
+                    ),
                     selected=item.get("key") == p["key"],
                     unknown=bool(item.get("unknown")),
                     spent=n in st.get("spent", []),
@@ -286,29 +333,34 @@ def step(chat, failed=None, version=None):
         p = profile(old)
         ready = st.get("warm")
         reason = None
+        watched = st.get("warm_windows", [])
+        entering = st.pop("entering", False)
         if failed is not None:
             reason = "quota"
         elif not p or p["key"] != entry["key"] or p["blocked"]:
             # Never mistake an authentication or access failure for quota.
             st["reason"] = "blocked"
             return st
-        elif not p["signal"] and ready:
+        elif entering and p.get("week") is not None and p["week"] < WEEK_ENTER:
+            reason = "skip_week"
+        elif ready and (not p["signal"] or any(p.get(w) is None for w in watched)):
             reason = "signal"
         elif not p["signal"] and p["linked"] and p["status"] in ("ok", "pending"):
             # Stale on first open is not the same as losing a live, low signal.
             # Let the first fresh sample decide, rather than consuming the queue.
             st["reason"] = "checking"
             return st
-        elif p["left"] is not None and p["left"] <= SWITCH:
-            reason = "five"
+        elif exhausted := low_windows(p, switch=True):
+            reason = "week" if "week" in exhausted else "five"
         elif not p["signal"] and p["status"] == "error":
             # No low-water warning: a transient outage alone does not move a live chat.
             st["reason"] = "checking"
             return st
-        elif not pickable(p, entry):
+        elif not pickable(p, entry, entering=False):
             reason = "unknown"
-        elif p["signal"] and p["left"] > PREFETCH:
+        elif p["signal"] and not low_windows(p):
             st["warm"] = None
+            st.pop("warm_windows", None)
             if st.get("reason") in ("blocked", "low", "reserve", "checking"):
                 st["reason"] = "active"
             return st
@@ -328,9 +380,12 @@ def step(chat, failed=None, version=None):
         )
         if reason:
             st.update(current=upcoming, reason=reason, warm=None, spent=[*spent, old])
+            st.pop("warm_windows", None)
             launch = upcoming if ready != upcoming or st.get("open_error") else None
         else:
-            # 5 < remaining <= 10: warm only, never disturb active requests.
+            # Keep the running account until 5% short or 1% weekly. An already
+            # opened reserve is rechecked by pickable() on every transition.
+            st["warm_windows"] = low_windows(p) if upcoming else []
             st.update(warm=upcoming, reason="low" if upcoming else "reserve")
             launch = upcoming if ready != upcoming else None
         if launch:

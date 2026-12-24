@@ -73,6 +73,12 @@ class Choice:
         if not isinstance(model, str) or not model or (effort is not None and not isinstance(effort, str)):
             raise ValueError('Invalid model selection')
         cfg = c.agent.cfg
+        if mode and isinstance(mode,str) and mode.split(':')[0]=='persistent':
+            from freehand.runtime.agent import plan_signs
+            if plan_signs(cfg):
+                # Old ChatGPT presets used an unavailable clock tool. Keep the saved normal effort.
+                mode = None
+                choice = dict(choice, persistent=None)
         changed = choice != selection(cfg, getattr(c.agent, '_fh_persistent', None))
         if changed:
             offered = session.model_efforts(cfg, model)

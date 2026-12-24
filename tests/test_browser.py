@@ -83,9 +83,14 @@ with (
     auto_chat.supported = lambda cfg: True
     auto_chat.auth.Store.access_token = lambda self, *args, **kwargs: 'demo'
     auto_chat.auth.list_models = lambda token: [{'slug':'mock'}, {'slug':'mock-alias'}]
-    auto_chat.profile = lambda n: dict(n=n,key=str(n),left=None,signal=False,checked=0,
-                                     status='unlinked',linked=False,blocked=False)
-    auto_chat.slots = lambda: range(1,3)
+    def demo_quota(n):
+        hours,week={1:(None,None),2:(None,None),3:(100,14),4:(47,23),5:(1,14),6:(95,3),7:(None,None)}[n]
+        return dict(n=n,key=str(n),left=min(hours,week) if hours is not None else None,
+                    five_hour=hours,week=week,signal=hours is not None,checked=0,
+                    status='ok' if hours is not None else 'signed_out' if n==7 else 'unlinked',
+                    linked=hours is not None,blocked=n==7)
+    auto_chat.profile = demo_quota
+    auto_chat.slots = lambda: range(1,8)
     # Different conversations with the same title, one pinned, one ordinary.
     a = session.create(work, interactive=True, web=True)
     session.set_title(a, "TEST_CHAT_A")
@@ -156,6 +161,33 @@ window.addEventListener('load',async()=>{
     if(matchMedia('(hover: hover) and (pointer: fine)').matches &&
        [stamp.parentNode,q('#log .say .foot')].some(n=>getComputedStyle(n).opacity!=='0'))return;
     const old=view.state;
+    const running={...old,model:'gpt-6.3-astra',efforts:['low','medium','high','xhigh'],busy:true,
+       reasoning_effort:'high',pending:{reasoning_effort:'xhigh'}};
+    setState(running);q('#model').click();
+    const select=x=>q('.studio-fast [data-level="'+x+'"]');
+    if(!select('high') || q('.studio-fast-head > .i') || q('.studio-fast .persistent'))throw Error('icons');
+    const wire={model:running.model,sent:'high',live:true};
+    const draw=(w,id=old.id)=>show({type:'studio_wire',id,wire:w});
+    draw(wire);
+    if(select('high').dataset.studioWire!=='live'||select('xhigh').getAttribute('aria-pressed')!=='true'||
+      !q('.studio-wire-info').textContent.includes('После завершения: xhigh'))throw Error('pending');
+    if(q('#model').hasAttribute('data-studio-wire') || getComputedStyle(q('#model'),'::before').content!=='none')throw Error('dot on composer');
+    const color=getComputedStyle(select('high'),'::before').backgroundColor;
+    if(!color || color==='rgba(0, 0, 0, 0)')throw Error('live dot');
+    draw({...wire,reported:'medium'});
+    if(select('high').dataset.studioWire||select('medium').dataset.studioWire!=='live'||
+      !q('.studio-wire-info').textContent.includes('Ответ API: medium'))throw Error('response');
+    draw({...wire,sent:'low'},'other-chat');
+    if(!select('medium').dataset.studioWire)throw Error('other chat');
+    draw({...wire,live:false});
+    if(select('high').dataset.studioWire!=='last'||!q('.studio-wire-info').textContent.includes('Последний'))throw Error('between calls');
+    draw({...wire,sent:null});
+    if(q('.studio-controls [data-studio-wire="live"]')||!q('.studio-wire-info').textContent.includes('не задан'))throw Error('missing');
+    draw({...wire,model:'another-model'});
+    if(q('.studio-controls [data-studio-wire="live"]'))throw Error('wrong model');
+    draw(wire);closeMenus();setState(old);studioPaintWire();
+    if(q('#model').dataset.studioWire)throw Error('idle');
+
     setState({...old,context_tokens:121000,context_window:200000,fh_action:{kind:'resume',revision:'synthetic'}});
     q('.fh-context').click();
     const dialog=q('.fh-context-dialog[open]');
@@ -223,17 +255,38 @@ window.addEventListener('load',async()=>{
     if (q('#fh-auto').hidden)throw Error('no auto button');
     q('#fh-auto').click();step=300;
   }else if(step===300 && q('dialog[open] .fh-route-line')){
-    const slots=document.querySelectorAll('.fh-order input');
-    if(slots.length!==2||slots[0].checked||slots[1].checked)throw Error('auto not opt in');
-    slots[0].click(); slots[1].click();
+    const getOrder=()=>[...document.querySelectorAll('.fh-route-line')].map(r=>r.dataset.slot).join(',');
+    if(getOrder()!=='3,4,1,2,6,5,7')throw Error('default order '+getOrder());
+    const dlg=q('dialog.fh-routing'),guide=q('.fh-route-guide');
+    if(!guide||guide.open||!q('.fh-route-close')||!q('.fh-route-actions .ink').disabled)throw Error('default UI');
+    for (const width of [320,390,490]) {
+      dlg.style.width=width+'px';
+      for(const node of [dlg,q('.fh-order'),q('.fh-route-actions'),q('.fh-route-top')])
+        if(node.scrollWidth>node.clientWidth+1)throw Error('overflow '+width+' '+node.className);
+    }
+    dlg.style.removeProperty('width');
+    guide.querySelector('summary').click();if(!guide.open||!guide.textContent.includes('2% → 1%'))throw Error('help');
+    guide.querySelector('summary').click();
+    const third=q('.fh-route-line[data-slot="3"]');
+    if(third.querySelector('[data-limit="five_hour"]').textContent!=='100%' || third.querySelector('[data-limit="week"]').textContent!=='14%')throw Error('wrong windows');
+    if(q('.fh-order').scrollWidth>q('.fh-order').clientWidth+1)throw Error('overflow');
+    q('.fh-sort[data-key="week"]').click();
+    if(getOrder()!=='4,3,1,2,5,6,7')throw Error('week order '+getOrder());
+    const a=q('.fh-route-line[data-slot="1"] input'),b=q('.fh-route-line[data-slot="2"] input');
+    if(a.checked||b.checked)throw Error('not opt-in');a.click();b.click();
     q('.fh-route-line[data-slot="2"] button').click();
-    if(q('.fh-route-line').dataset.slot!=='2')throw Error('auto order');
+    if(getOrder()!=='4,3,2,1,5,6,7'||q('.fh-sequence').textContent!=='#2 → #1')throw Error('manual order');
     q('.fh-route-actions .ink').click();step++;
   }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
     q('#fh-auto').click();step++;
   }else if(step===302 && q('dialog[open] .fh-route-line')){
     if(q('.fh-route-line').dataset.slot!=='2'||!q('.fh-route-line input').checked)throw Error('auto not saved');
-    q('.fh-route-actions button').click();step++;
+    q('.fh-route-close').click();step=304;
+  }else if(step===304 && !q('dialog[open]')){
+    if(!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');
+    q('#fh-auto').click();step++;
+  }else if(step===305 && q('dialog[open] .fh-off')){
+    q('.fh-route-actions .fh-off').click();step=303;
   }else if(step===303 && q('#fh-auto').textContent==='Авто'){
     q('.fh-picker').click();step=200;
   }else if(step===200 && q('.fh-model-select')){
@@ -329,7 +382,7 @@ window.addEventListener('load',async()=>{
             print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
             raise AssertionError("Chrome interaction failed")
         print(
-            "PASS: Chrome: Auto priority + disable, helper picker, request vs API, cancel/error draft, one follow-up, message and stop times, agent overview, read receipts, sound defaults, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
+            "PASS: Chrome: live effort, response vs pending, idle, 5h / week sorting + manual order + disable, helper picker, request vs API, cancel/error draft, one follow-up, message and stop times, agent overview, read receipts, sound defaults, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
         )
     finally:
         httpd.shutdown()

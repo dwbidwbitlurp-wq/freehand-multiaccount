@@ -1,6 +1,6 @@
 // Routing belongs to this conversation. Changing it never stops a running agent.
-const fhRouteNotes={checking:'Ожидание свежих данных',unmetered:'Без счётчика: переключение по явному ответу API о квоте',low:'Открыт резерв. Переключение при 5% или потере данных.',
-  five:'Достигнут порог 5%',signal:'После подгрузки потеряна связь с лимитами',
+const fhRouteNotes={checking:'Ожидание свежих данных',unmetered:'Без счётчика: переключение по явному ответу API о квоте',low:'Резерв подгружен. Переход: 5% за 5 ч, 1% за неделю или потеря показаний.',
+  five:'Осталось 5% или меньше за 5 часов',week:'Остался 1% или меньше за неделю',skip_week:'Пропущен резерв: меньше 4% за неделю',signal:'После подгрузки потеряна связь с лимитами',
   quota:'API сообщил об исчерпании квоты',reserve:'Мало лимита, резервов нет',
   blocked:'Проверьте доступ к профилю',unknown:'Нет подтверждённых лимитов',error:'Проверьте очередь'};
 function fhRenderAuto(){
@@ -28,26 +28,100 @@ const fhChooseRoute=guard(async (takeHere=false)=>{
       'Следующие запросы чата и всех его помощников пойдут из этого профиля. Текущие ответы и команды не прервутся. Исходный сервер оставьте включённым. Это заменит очередь «Авто».','Продолжать здесь'))return;
     choice=pin();
   }else choice=await openDialog((box,done)=>{
-    const title=el('h3','','Авто · этот чат');box.setAttribute('aria-label',title.textContent);
     const rows=info.rows, list=el('div','fh-order'), bar=el('div','fh-route-actions');
-    const note=el('p','fh-help',info.supported?'Выберите профили по приоритету. Первый доступный — для следующих запросов чата и всех помощников.':'Доступно только при прямом входе ChatGPT в Freehand.');
-    const status=el('p','fh-route-state',info.mode==='auto'?`Авто · ${info.current?'#'+info.current:'очередь исчерпана'}${info.warm?' · резерв #'+info.warm:''}`:info.mode==='pin'?`Закреплён #${info.current}`:'Сейчас — профиль открытого окна');
-    const save=fhButton('btn ink','Включить авто',()=>done({mode:'auto',order:rows.filter(p=>p.selected&&!p.blocked).map(({n,key,unknown})=>({n,key,unknown}))}));
-    const label=p=>p.blocked?'Проверьте доступ':p.signal?`${p.left}%`:p.left!=null?`Кэш ${p.left}%`:'Лимит неизвестен';
-    function update(){save.disabled=!info.supported||!rows.some(p=>p.selected&&!p.blocked);}
+    const title=el('h2','','Авто · этот чат'), top=el('div','fh-route-top');
+    box.setAttribute('aria-label',title.textContent);
+    const close=fhButton('fh-route-close','',()=>done(null),'close');
+    close.title='Закрыть без сохранения';close.setAttribute('aria-label',close.title);
+    const active=info.mode==='auto'||info.mode==='pin';
+    const current=active?info.current:info.local;
+    const status=el('span','fh-route-state',!current?'Пауза':
+      `${info.mode==='pin'?'Закреплён':'Сейчас'} #${current}${info.warm?' → #'+info.warm:''}`);
+    status.title=fhRouteNotes[info.reason] || (info.warm?'Резерв уже подгружен':'Профиль для запросов');
+    top.append(title,status,close);
+    const queue=el('div','fh-route-queue'), sequence=el('span','fh-sequence');
+    sequence.setAttribute('aria-live','polite');
+    queue.append(el('span','','Очередь'),sequence);
+    const selected=()=>rows.filter(p=>p.selected&&!p.blocked);
+    const save=fhButton('btn ink',info.mode==='auto'?'Запустить заново':'Включить авто',
+      ()=>done({mode:'auto',order:selected().map(({n,key,unknown})=>({n,key,unknown}))}));
+    save.title='Начать с первого доступного профиля в очереди';
+    // Each quota window has its own thresholds. The columns and sort use
+    // the actual window durations; an absent window is never assumed to be 0%.
+    const heading=el('div','fh-route-head');
+    const cols=[['five_hour','5 ч'],['week','Неделя']];
+    const blockedText={signed_out:'Нужен вход',denied:'Нет доступа',mismatch:'Другая почта',
+      banned:'Блокировка',suspended:'Приостановлен',deactivated:'Деактивирован',
+      subscription_expired:'Подписка истекла',throttled:'Пауза сервиса'};
+    const percent=x=>x==null?'—':`${x}%`;
+    const group=p=>p.blocked?4:p.reserve_low?3:
+      p.left==null?2:p.status!=='ok'||p.stale?1:0;
+    const compare=(a,b,key)=>group(a)-group(b)||((b[key]??-1)-(a[key]??-1))||
+      ((b.left??-1)-(a.left??-1))||a.n-b.n;
+    let sort=info.mode==='auto'?'':'five_hour';
+    function reorder(key){
+      sort=key;rows.sort((a,b)=>compare(a,b,key));draw();list.scrollTop=0;
+    }
+    heading.append(el('span','','Профиль'));
+    for(const [key,text] of cols){
+      const btn=fhButton('fh-sort',text,()=>reorder(key));
+      btn.dataset.key=key;btn.title=`Сначала больший остаток: ${text}`;btn.setAttribute('aria-label',btn.title);
+      heading.append(btn);
+    }
+    heading.append(el('span','fh-priority','Порядок'));
+    function details(p,name){
+      const known=!p.blocked && p.left!=null && (p.five_hour!=null||p.week!=null);
+      const identity=el('span','fh-identity');identity.append(el('b','',`#${p.n}`));
+      if(p.n===info.warm)identity.append(el('span','fh-here','резерв'));
+      else if(p.n===info.local && p.n!==current)identity.append(el('span','fh-here','здесь'));
+      else if(p.spent)identity.append(el('span','fh-was','пройден'));
+      if(known && !p.signal){
+        const stamp=el('span','fh-cache',p.status==='error'?'сбой':p.age>=60?`кэш ${p.age<3600?Math.floor(p.age/60)+'м':Math.floor(p.age/3600)+'ч'}`:'кэш');
+        stamp.title=p.measured?`Последняя удачная проверка: ${new Date(p.measured*1000).toLocaleString('ru-RU')}`:'Нет свежих данных';
+        identity.append(stamp);
+      }
+      name.append(identity);
+      if(!known){
+        const msg=p.blocked?(blockedText[p.status]||'Проверьте доступ'):
+          p.status==='error'?'Сбой проверки':p.left!=null?`Другое окно: ${percent(p.left)}`:'Нет данных';
+        name.append(el('span','fh-quota-missing',msg));return;
+      }
+      for(const [key,caption] of cols){
+        const value=p[key],cell=el('span','fh-quota',percent(value));
+        cell.dataset.limit=key;
+        const weekly=key==='week';
+        cell.dataset.level=value==null?'missing':value<=(weekly?1:5)?'empty':
+          (weekly?value<4:value<=10)?'low':'ok';
+        cell.title=`${caption}: ${value==null?'нет данных':`осталось ${percent(value)}`}`;
+        if(weekly && value!=null && value<4)cell.title+=' · Не берём в резерв при остатке меньше 4%';
+        cell.setAttribute('aria-label',cell.title);name.append(cell);
+      }
+    }
+    function update(){
+      const route=selected().map(p=>'#'+p.n).join(' → ');
+      sequence.textContent=route||'Выберите профили';sequence.title=route;
+      save.disabled=!info.supported||!route;
+    }
     function draw(){
-      list.replaceChildren();
+      for(const btn of heading.querySelectorAll('button'))btn.setAttribute('aria-pressed',String(btn.dataset.key===sort));
+      list.replaceChildren(heading);
       rows.forEach((p,i)=>{
         const line=el('div','fh-route-line'),name=el('label'),chk=el('input');chk.type='checkbox';
-        line.dataset.slot=p.n;chk.checked=p.selected&&!p.blocked;chk.disabled=p.blocked||!info.supported;
+        line.dataset.slot=p.n;
+        if(p.blocked)line.dataset.blocked='true';
+        if(!p.blocked && p.left==null)line.title='Без подтверждённых лимитов: переход по ответу API о квоте';
+        chk.setAttribute('aria-label',`Профиль #${p.n}`);chk.checked=p.selected&&!p.blocked;chk.disabled=p.blocked||!info.supported;
         chk.onchange=()=>{p.selected=chk.checked;p.unknown=!p.signal&&chk.checked;update();};
-        name.append(chk,el('b','',`#${p.n}`),el('span','',label(p)+(p.n===info.local?' · здесь':'')+(p.spent?' · пройден':'')));
+        name.append(chk);details(p,name);
         line.append(name);
-        for(const [delta,text] of [[-1,'↑'],[1,'↓']]){
-          const to=i+delta,move=fhButton('btn',text,()=>{
-            [rows[i],rows[to]]=[rows[to],rows[i]];draw();
-            list.children[to].querySelector('input').focus();
-          });
+        for(const delta of [-1,1]){
+          const to=i+delta,move=fhButton('fh-move','',()=>{
+            sort='';[rows[i],rows[to]]=[rows[to],rows[i]];draw();
+            const row=list.querySelectorAll('.fh-route-line')[to];
+            const again=row.querySelectorAll('.fh-move')[delta<0?0:1];
+            (again.disabled?row.querySelector('input'):again).focus({preventScroll:true});
+            row.scrollIntoView({block:'nearest'});
+          },delta<0?'up':'down');
           move.title=`#${p.n} · ${delta<0?'выше':'ниже'}`;move.setAttribute('aria-label',move.title);
           move.disabled=to<0||to>=rows.length;line.append(move);
         }
@@ -55,16 +129,31 @@ const fhChooseRoute=guard(async (takeHere=false)=>{
       });update();
     }
     if(!info.mode||info.mode==='off')if(here&&!here.blocked&&here.signal)here.selected=true;
-    draw();
-    const hint=el('p','fh-help','Проверка каждые 10 с. При 10% откроется следующий профиль с этим чатом. При 5% или сбое проверки после подгрузки — переход. Без счётчика — по явному ответу API о квоте.');
-    const caution=el('p','fh-help','Выбранные аккаунты получат контекст и будут расходовать свои лимиты. Запущенные команды не перезапускаются. Не останавливайте исходный сервер.');
-    if(info.mode==='pin'||info.mode==='auto'){
-      save.textContent='Применить с начала';
-      bar.append(fhButton('btn','Выключить',()=>done({mode:'off'})));
+    if(sort)reorder(sort);
+    else {
+      // A saved queue always wins. Sort only profiles not yet in it.
+      rows.sort((a,b)=>a.selected&&b.selected?0:a.selected?-1:b.selected?1:compare(a,b,'five_hour'));
+      draw();
     }
-    if(info.supported&&here&&!here.blocked)bar.append(fhButton('btn',`Только #${here.n}`,()=>done(pin())));
-    bar.append(fhButton('btn','Отмена',()=>done(null)),save);
-    box.append(title,status,note,list,hint,caution,bar);
+    const guide=el('details','fh-route-guide');
+    guide.append(el('summary','','Как работает'),
+      el('p','','Сортировка — по нажатию на период. Стрелки меняют порядок вручную.'),
+      el('p','','Проверка каждые 10 с. Резерв → переход: 5 ч — 10% → 5%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
+      el('p','','Если после подгрузки пропали данные, переход сразу. Без счётчика — по ответу API об исчерпании квоты.'),
+      el('p','','Очередь общая для чата и его помощников. Оставьте исходный сервер включённым.'));
+    if(active)bar.append(fhButton('quiet fh-off','Выключить',()=>done({mode:'off'})));
+    if(info.supported&&here&&!here.blocked){
+      const hereOnly=fhButton('btn',`Только #${here.n}`,()=>done(pin()));
+      hereOnly.title='Закрепить профиль этого окна без переключений';bar.append(hereOnly);
+    }
+    bar.append(save);
+    box.append(top,queue,list);
+    if(!info.supported||!rows.length)box.append(el('p','fh-route-warning','Нужен вход в ChatGPT через Freehand.'));
+    else if(info.open_error)box.append(el('p','fh-route-warning','Не удалось открыть окно резерва.'));
+    else if(info.reason==='blocked')box.append(el('p','fh-route-warning','Проверьте доступ к текущему профилю.'));
+    const meta=el('div','fh-route-meta');
+    meta.append(guide,el('span','','Выбранные профили получат контекст чата.'));
+    box.append(meta,bar);
   },'fh-routing');
   if(!choice||sid!==view.session)return;
   const saved=await api(url,{action:'save',...choice,version:info.version});

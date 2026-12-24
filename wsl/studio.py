@@ -7,12 +7,14 @@ MODE = 'persistent'
 
 
 def supported(cfg, model=None):
+    from freehand.runtime.agent import plan_signs
     # A compatible API, gateway or deployment alias need not support the beta.
     return (
         (cfg.get('model') if model is None else model) == ASTRA
         and cfg.get('provider') == 'openai-responses'
         and str(cfg.get('api_base')).rstrip('/') == 'https://api.openai.com/v1'
         and not cfg.get('gateway') and not cfg.get('accounts')
+        and not plan_signs(cfg)  # ChatGPT sign-in rejects the required hosted clock tool
     )
 
 
@@ -83,6 +85,107 @@ def install_persistent():
     session.model_efforts, session.fit_effort = levels, fit
     Controller.configure, Controller.state = configure, state
     Responses.body = body
+
+
+
+def effort_value(body):
+    """Only a wire field, never an inference from config or the selected dot."""
+    if not isinstance(body, dict):
+        return None
+    reasoning = body.get('reasoning')
+    if isinstance(reasoning, dict):
+        exp = reasoning.get('experimental')
+        if isinstance(exp, dict) and exp.get('persistent'):
+            return 'persistent'
+        value = reasoning.get('effort')
+    else:
+        value = body.get('reasoning_effort')
+    return value if isinstance(value, str) and 0 < len(value) <= 32 and value.isascii() and value.isalnum() else None
+
+
+def install_live_effort():
+    """Read main web-controller requests only. No polling, prompt changes or stored payloads."""
+    import contextlib
+    import json
+    from freehand.control import Controller
+
+    init, state, size = Controller.__init__, Controller.state, Controller._journal_size
+
+    def start(c, *args, **kwargs):
+        c._studio_wire = None
+        c._studio_seen = None
+        init(c, *args, **kwargs)
+        agent = c.agent
+        sending, attempt, stream = agent.sending, agent._send_once, agent._on_stream
+
+        def publish(data):
+            with c.lock:
+                if c._studio_wire == data:
+                    return
+                c._studio_wire = data
+                relay = getattr(c, '_studio_relay', None)
+                if relay:
+                    with contextlib.suppress(OSError):
+                        relay(data)
+                c.emit({'type':'studio_wire', 'id':c.dir.name, 'wire':data})
+
+        def request(body, *args, **kwargs):
+            result = sending(body, *args, **kwargs)
+            if c.busy and not agent._compacting and isinstance(body, dict):
+                model = body.get('model')
+                publish({'model': model[:160] if isinstance(model, str) else '',
+                         'sent':effort_value(body), 'live':True})
+            return result
+
+        def receive(kind, data):
+            if (kind in ('response.created', 'response.in_progress') and c._studio_wire
+                    and c._studio_wire.get('live') and not agent._compacting):
+                value = effort_value(data.get('response')) if isinstance(data, dict) else None
+                if value:
+                    publish({**c._studio_wire, 'reported':value})
+            return stream(kind, data)
+
+        def once(*args, **kwargs):
+            try:
+                return attempt(*args, **kwargs)
+            finally:
+                if c._studio_wire and c._studio_wire.get('live'):
+                    publish({**c._studio_wire, 'live':False})
+
+        agent.sending, agent._on_stream, agent._send_once = request, receive, once
+
+    def remote(c):
+        # Follow the existing shared-turn receipt, never an old request log or an idle profile.
+        try:
+            data = json.loads((c.dir / '.state/fh-turn.json').read_bytes())
+            if data.get('active') and isinstance(data.get('wire'), dict) and c.locked_elsewhere():
+                return data['wire']
+        except (OSError,ValueError,AttributeError):
+            pass
+        return None
+
+    def snapshot(c):
+        info = state(c)
+        if not c.busy:
+            c._studio_wire = None
+        info['studio_wire'] = remote(c) if info.get('elsewhere') else c._studio_wire
+        return info
+
+    def check(c):
+        if getattr(c, 'elsewhere', False) and c.listeners and not c.busy:
+            try:
+                st = (c.dir / '.state/fh-turn.json').stat()
+                stamp = (st.st_ino, st.st_mtime_ns)
+            except OSError:
+                stamp = None
+            if c._studio_seen != stamp:
+                c._studio_seen = stamp
+                with c.lock:
+                    if not c.busy and c.elsewhere:
+                        c.emit({'type':'studio_wire', 'id':c.dir.name, 'wire':remote(c)})
+        return size(c)
+
+    Controller.__init__, Controller.state, Controller._journal_size = start, snapshot, check
 
 
 def install():
@@ -173,7 +276,7 @@ async function drawService(name, fresh = false) {
     # Don't silently upgrade an old, time-limited draft to a full Persistent turn.
     anchor = b'view.next = recall("next", null);'
     script = replace(script, anchor, None, anchor + b'''
-if (String(view.next?.reasoning_effort).startsWith("persistent:")) {
+if (String(view.next?.reasoning_effort).startsWith("persistent")) {
   delete view.next.reasoning_effort;
   keep("next", view.next);
 }
@@ -212,7 +315,17 @@ if (String(view.next?.reasoning_effort).startsWith("persistent:")) {
     anchor = b'    lastQuery = q;\n    mark();\n  };\n  search.addEventListener("input", draw);'
     script = replace(script, anchor, None, anchor.replace(b', draw);', b', () => { draw(); place(); });'))
 
+    anchor = b'function show(ev) {'
+    script = replace(script, anchor, None, anchor + b'''
+  if (ev.type === "studio_wire") {
+    if (!view.replaying && ev.id === view.session && view.state?.id === ev.id) {
+      view.state.studio_wire = ev.wire;
+      studioPaintWire();
+    }
+    return;
+  }''')
     install_persistent()
+    install_live_effort()
     files['/'] = (page, html_type)
     files['/app.js'] = (script, js_type)
     files['/workbench.js'] = (workbench, wb_type)

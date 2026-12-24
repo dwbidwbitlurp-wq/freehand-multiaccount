@@ -94,6 +94,10 @@ class Turn:
         self.server.bind(address(self.turn))
         self.server.listen(2)
         atomic(self.path, dict(active=True, turn=self.turn, slot=self.n))
+        def relay(wire):
+            if not self.closed:
+                atomic(self.path, dict(active=True, turn=self.turn, slot=self.n, wire=wire))
+        self.c._studio_relay = relay
         threading.Thread(target=self.listen, daemon=True, name="fh-handoff").start()
 
     def listen(self):
@@ -138,6 +142,7 @@ class Turn:
 
     def finish(self):
         self.closed = True
+        self.c._studio_relay = None
         self.exit.close()
         with contextlib.suppress(OSError):
             Path(address(self.turn)).unlink(missing_ok=True)

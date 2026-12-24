@@ -199,7 +199,7 @@ dialog.settings .studio-palette button:nth-child(3)::before { background: #e3997
   box-shadow: 0 5px 16px #0002; animation: none;
 }
 .studio-fast-head { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; align-items: start; }
-.studio-fast-head > .i { width: 16px; height: 16px; margin: 5px; color: var(--faint); }
+.studio-fast-head .studio-model-name { grid-column: 2; }
 .studio-fast .studio-model-name { padding: 1px 4px; display: grid; justify-items: center; gap: 0; }
 .studio-model-name strong { color: var(--accent); font: 600 14px/19px var(--sans); }
 .studio-model-label { display: flex; align-items: center; min-width: 0; max-width: 100%; font: 500 12px/18px var(--sans); color: var(--muted); }
@@ -410,3 +410,17 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
     100% { transform: translate(0, 428px); }
   }
 }
+
+/* Keep the picked level's large disk; a separate teal pip tracks the actual call. */
+.pop.studio-fast { --wire: light-dark(#007760,#47ddbc); }
+.studio-fast .studio-controls button[data-level] { position:relative; }
+.studio-fast .studio-controls [data-level][data-studio-wire]:not([data-studio-wire=""])::before {
+  content:""; box-sizing:border-box; border:2px solid var(--wire); border-radius:50%; pointer-events:none;
+  position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); z-index:1;
+  width:12px; height:12px; background:var(--raised); box-shadow:0 0 0 2px var(--raised);
+}
+.studio-fast .studio-controls [data-level][data-studio-wire="live"]:not([data-studio-wire=""])::before { background:var(--wire); }
+.studio-fast .studio-controls .persistent[data-level]:not([data-studio-wire=""])::before { inset:3px 3px auto auto; width:8px; height:8px; }
+.studio-wire-info { margin:7px 0 0; font:500 11.5px/16px var(--sans); text-align:center; color:var(--muted); overflow-wrap:anywhere; }
+.studio-wire-info[data-studio-wire="live"] { color:var(--wire); }
+.studio-wire-info[hidden] { display:none; }
