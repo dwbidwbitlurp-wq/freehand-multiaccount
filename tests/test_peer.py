@@ -30,6 +30,17 @@ for line in sys.stdin:
         assert "LIVE_PEER" in str(c.agent.items)
         assert not c.elsewhere
         print("live", flush=True)
+    if line.strip() == 'finish-naturally':
+        import os, subprocess
+        result = subprocess.run([Path.home()/'.local/bin/fh-agent','start','remains','LONG_BACKGROUND'],
+                                env={**os.environ,'FREEHAND_SESSION':str(c.dir)}, capture_output=True, timeout=5)
+        assert result.returncode==0, result.stderr
+        assert c.send('END_NATURALLY')=='started'
+        print('active',flush=True)
+    if line.strip() == 'completed-naturally':
+        c.worker.join(8)
+        assert not c.busy and 'CONTINUITY_OK' in str(c.agent.items)
+        print('success',flush=True)
     if line.strip() == "start-other":
         assert c.send("SLEEP_PROBE") == "started"
         for _ in range(100):
@@ -47,7 +58,7 @@ for line in sys.stdin:
     if line.strip() == "answer":
         assert c.send("PEER_ANSWER") == "started"
         c.worker.join(8)
-        assert not c.busy and c.agent.cfg["model"] == "mock2"
+        assert not c.busy and c.agent.cfg["model"] == "mock1"
         print("answered", flush=True)
     if line.strip() == "block":
         try:

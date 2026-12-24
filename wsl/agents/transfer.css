@@ -3,3 +3,16 @@
 #composer #fh-recover:disabled {opacity:.55;cursor:wait}
 #composer #fh-recover[hidden],#composer #send[hidden]{display:none!important}
 @media(max-width:620px){#composer #fh-recover{white-space:normal;max-width:118px;padding:6px 9px;font-size:11px}}
+#composer #fh-auto{flex:none;padding-inline:8px;white-space:nowrap;line-height:26px;font-size:12px;color:var(--soft)}
+#composer #fh-auto[hidden]{display:none!important}
+#composer #fh-auto[data-mode=auto],#composer #fh-auto[data-mode=pin]{color:var(--ink);background:var(--fill);font-variant-numeric:tabular-nums}
+dialog.fh-routing{width:min(490px,94vw);max-height:90dvh;overflow:auto;padding:21px}
+.fh-routing h3{margin:0 0 6px}.fh-route-state{font-size:13px;font-weight:600;margin:6px 0}
+.fh-routing .fh-help{font-size:13px;color:var(--soft);line-height:1.45;margin:10px 0}
+.fh-order{overflow:auto;max-height:36dvh;border:1px solid var(--hair);border-radius:12px}
+.fh-route-line {display:flex;align-items:center;padding:5px 7px;gap:3px;font-size:13px}
+.fh-route-line+.fh-route-line{border-top:1px solid var(--hair)}.fh-route-line label{flex:1;display:flex;align-items:center;gap:9px;min-height:32px;cursor:pointer}
+.fh-route-line label span{color:var(--soft)}.fh-route-line label b{min-width:28px}.fh-route-line .btn{min-width:30px;padding:4px 8px}
+.fh-route-line input[type=checkbox]{appearance:auto;width:16px;height:16px;flex-shrink:0;margin:0 3px}
+.fh-route-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-top:16px}
+@media(max-width:680px){#composer .bar:has(#fh-auto:not([hidden])){flex-wrap:wrap;row-gap:4px}#composer #fh-auto{padding-inline:5px;font-size:11px}}

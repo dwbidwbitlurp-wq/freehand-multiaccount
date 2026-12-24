@@ -70,7 +70,7 @@ def agents(sid, action="list", name=None, owner=None, legacy=False):
                 usage = read(meta) if meta.is_file() else {}
                 cfg = read(cfg) if cfg.is_file() else {}
                 live = read(jdir / "activity.json") if (jdir / "activity.json").is_file() else {}
-                model = live.get("model") or cfg.get("model", "")
+                model = live.get("model") or cfg.get("model") or job.get('requested_model', '')
                 result.append(
                     {
                         "name": jdir.name,
@@ -80,6 +80,9 @@ def agents(sid, action="list", name=None, owner=None, legacy=False):
                         "task": job["title"],
                         "status": job["state"],
                         "model": model,
+                        "api_slot": live.get('api_slot'),
+                        "request_model": live.get('model'),
+                        "reported_model": live.get('reported_model'),
                         "started": job["started"],
                         "seconds": max(0, int(job.get("ended", time.time()) - job["started"])),
                         "effort": live.get("effort", cfg.get("reasoning_effort")),

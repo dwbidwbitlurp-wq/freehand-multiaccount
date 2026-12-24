@@ -54,9 +54,10 @@ function fhStatus(a){
 function fhJobKey(a){return `${a.slot}:${a.legacy}:${a.name}:${a.started}`;}
 function fhMeta(a){
   const line=el('div','fh-params');
-  const slot=el('span','fh-slot',`Профиль #${a.slot}${a.legacy?' · архив':''}`);
-  const model=el('span','fh-model',a.model || 'Модель не указана');
-  model.title=a.model ? `${a.model} · ${a.wire?'запрос':'настройка'}` : model.textContent;
+  const slot=el('span','fh-slot',`Профиль #${a.slot}${a.api_slot && a.api_slot!==a.slot?' · API #'+a.api_slot:''}${a.legacy?' · архив':''}`);
+  const model=el('span','fh-model',a.reported_model ? `API: ${a.reported_model}` :
+    a.model ? `${a.wire?'Запрос':'Настройка'}: ${a.model}` : 'Модель не указана');
+  model.title=`Запрос: ${a.request_model || 'нет данных'} · Ответ API: ${a.reported_model || 'нет данных'}`;
   const label=({xhigh:'Extra High',high:'High',medium:'Medium',low:'Low',minimal:'Minimal'})[a.effort] || a.effort;
   line.append(slot,model);
   const effort=el('span','fh-effort',(label || 'Effort —')+(a.wire?'':' · настройка'));
@@ -121,6 +122,8 @@ const fhReport=guard(async(sid,a)=>{
   const data=await fhAction(sid,a,'result'); if(sid!==view.session)return;
   await openDialog((box,done)=>{
     const body=el('div','fh-output');body.append(el('h3','','Задача'),el('p','',data.task));
+    body.prepend(el('h3','','Последний запрос'),el('p','',
+      `Модель в запросе: ${a.request_model || 'нет данных'}\nМодель в ответе API: ${a.reported_model || 'не указана'}\nEffort в запросе: ${a.wire && a.effort || 'не указан'}`));
     if(a.events?.length){
       const steps=el('ol');for(const line of a.events)steps.append(el('li','',line));
       body.append(el('h3','','Последние шаги'),steps);
@@ -177,6 +180,33 @@ async function fhUpdate(force=false){
     }
   }
 }
+const fhModelPicker=guard(async sid=>{
+  if(!sid||sid!==view.session)return;
+  const url=`/api/sessions/${sid}/fh-helper-model`;
+  const data=await api(url,{action:'get'});
+  if(sid!==view.session)return;
+  const choice=await openDialog((box,done)=>{
+    const title=el('h3','','Модель новых помощников');
+    const select=el('select','fh-model-select');
+    select.setAttribute('aria-label',title.textContent);
+    select.add(new Option(`Как в чате · ${data.parent}`,''));
+    for(const id of data.models)select.add(new Option(id,id));
+    if(data.model && !data.models.includes(data.model)){
+      const missing=new Option(`${data.model} · нет в каталоге`,data.model);
+      missing.disabled=true;select.add(missing);
+    }
+    select.value=data.model||'';
+    const scope=data.shared?'Для этого чата во всех профилях того же сервиса.':'Только для этого чата.';
+    const source=data.api_slot?`Каталог OpenAI · #${data.api_slot}. `:'Каталог Freehand. ';
+    const hint=el('p','fh-help',source+scope+' Уже запущенные задачи не изменятся. Модель из ответа API видна в отчёте.');
+    const row=el('div','row');
+    row.append(fhButton('btn','Отмена',()=>done(null)),fhButton('btn ink','Сохранить',()=>done({model:select.value||null})));
+    box.setAttribute('aria-label',title.textContent);box.append(title,select,hint,row);
+  },'fh-agent-dialog');
+  if(!choice||sid!==view.session||choice.model===data.model)return;
+  await api(url,{action:'set',model:choice.model});
+  if(sid===view.session)toast('Новые помощники: '+(choice.model||'как в чате'));
+});
 function fhAgents(){
   fhDismiss();
   const sid=view.session,host=el('section','fh-agents');
@@ -184,7 +214,9 @@ function fhAgents(){
   caption.append(note);
   const refresh=fhButton('icon fh-refresh','',()=>fhUpdate(true),'refresh');
   refresh.title='Обновить';refresh.setAttribute('aria-label','Обновить список агентов');
-  top.append(caption,refresh);
+  const picker=fhButton('btn fh-picker','Модель',()=>fhModelPicker(sid));
+  picker.title='Выбрать модель новых помощников';picker.disabled=!sid;
+  top.append(caption,picker,refresh);
   const list=el('div','fh-list');host.append(top,list);
   openDrawer('agents','Агенты',[],[host]);
   function card(a){
@@ -339,6 +371,6 @@ function fhOnFocus(){
 addEventListener('focus',fhOnFocus);document.addEventListener('visibilitychange',fhOnFocus);
 {
   const badge=el('span','fh-profile','FH_CHAT_LABEL · #FH_ACTIVE_SLOT');
-  badge.title='Чаты: FH_CHAT_LABEL. Модель и аккаунт — текущего профиля.';
+  badge.title='Чаты: FH_CHAT_LABEL. Номер окна может отличаться от активного профиля запросов.';
   document.querySelector('#side .brand-tools')?.prepend(badge);
 }

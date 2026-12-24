@@ -2,7 +2,7 @@
 
 English | [Русский (README.ru.md)](README.ru.md)
 
-Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT profiles from one window. Compare remaining quotas, open an available profile and continue a shared conversation. Delegate tasks to subagents and follow their progress in the chat panel.
+Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT profiles from one window. Compare remaining quotas, open an available profile and continue a shared conversation. Set an optional **per-chat profile queue** for the main agent and its helpers. Choose a separate helper model and compare the requested and API-reported model IDs.
 
 > **New installs share chat history across all FH Menu slots.** For separate histories use `-ChatMode Agents` or `-ChatMode Isolated`. [How it works](#shared-chats-and-subagents)
 
@@ -128,11 +128,34 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 - The speaker toggles notifications for the open chat. Its arrow opens volume and helper notifications independently of context. Defaults are 80% volume and helper notifications off. Saved preferences take precedence. Browser audio needs an initial interaction on the page. Manual stops are silent.
 - Hover over the dedicated agents button for up to four jobs in the current chat, active first. Workspace overview shows job counts by status. The drawer shows model and effort; “настройка” identifies an unconfirmed setting rather than a request parameter. Select a job for the report or expand its token count for statistics. Only the launching profile can stop a job.
 - With an empty composer, **Продолжить безопасно** appears after a failed or usage-limited turn. It sends a new message asking the model to verify work before continuing, not an automatic replay of the prior command. It cannot roll back side effects; verify important actions yourself.
-- In Shared mode, **Продолжить здесь** asks for confirmation to interrupt an active turn in another updated web slot. It waits for a matching release, the writer lock and the source helpers before submitting a new turn. Unavailable peers, queued messages and unconfirmed stops prevent takeover. Independent background programs and completed operations are not rolled back. Start typing to restore the normal send control.
+
+### Per-chat Auto routing
+
+Open a shared web chat, select **Авто** next to the model, check the profiles you want, order them with ↑ ↓ and press **Включить авто**. This is off by default and requires direct ChatGPT sign-in via OpenAI Responses. Each chat has its own queue. Different chats can use the same profile concurrently. Studio and terminal Quick Start are unchanged.
+
+| Lowest remaining quota across available windows | What happens |
+|---|---|
+| Above 10% | Keep the current profile. |
+| Above 5%, up to and including 10% | Open the same chat in the next eligible browser profile. **Requests still use the current profile.** |
+| 5% or less | Route subsequent calls from the main agent and helpers to the next eligible profile. |
+| Quota updates lost after preload | Switch to the reserve without waiting for 5%. |
+| A profile without a meter was selected manually | On an explicit quota-exhaustion response, try the next profile if no output has started. |
+
+While the chat is open or working, Auto checks linked current and reserve meters about every 10 seconds, sharing results between chats. Slow responses and service backoff can extend the interval. This is separate from the **ChatGPT plan** display and the FH Menu minute timer. Network errors, denied access and a generic HTTP 429 are not proof of exhausted quota. At the end of the queue, review the profiles and select **Применить с начала** to restart it.
+
+**Keep the original server running.** Processes and commands stay where they started. Routing changes between model calls, not mid-stream. Helpers do not need to be recreated. A partial response is not automatically replayed. Only select accounts you are authorized to use: each selected account may receive the corresponding agent's working context and incur usage.
+
+**Manual handoff.** In another profile, **Продолжать здесь** pins future requests to that profile instead of the queue. Type a plain-text follow-up and choose **После ответа** to send it once after the current turn succeeds, using the active routing settings. Keep the tab open. An error or stop leaves the text in the draft.
+
+### Model and reasoning effort
+
+- On the same service, a shared chat remembers model, effort and Persistent across profiles and restarts. Hover previews; click or release the slider to save without sending a message. During a response the change waits until the entire turn finishes. A normal effort selection can also become the default for new chats on the current profile's matching connection.
+- **Агенты → Модель** chooses the model for new helpers in this chat only. With direct ChatGPT sign-in, the picker queries OpenAI for the selected profile. The report distinguishes requested model, sent effort and API-reported model ID when provided. The latter is a provider label, not independent verification.
+- Running helpers retain their settings. New helpers normally inherit the active regular effort if their model supports it, not Persistent. Use `fh-agent models` and `fh-agent start review 'Review changes' --model MODEL_ID --effort high` for a one-off choice. From another profile use `fh-agent list --shared` and `fh-agent result --slot 2 review`.
 
 ## Shared chats and subagents
 
-**Fresh installations enable Shared mode automatically.** Open `fh-menu` and choose a slot as usual. In the Freehand UI, look for the **Общие · #N** badge. Start a chat in one slot and open the same chat in another. No export button, additional service or separate extension setup is required. Only one slot can write to a conversation at a time. This does not switch accounts automatically or transfer an in-flight response.
+**Fresh installations enable Shared mode automatically.** Open `fh-menu` and choose a slot as usual. In the Freehand UI, look for the **Общие · #N** badge. Start a chat in one slot and open the same chat in another. No export button, additional service or separate extension setup is required. Only one slot can write to a conversation at a time. Automatic account switching requires opting into Auto.
 
 | `-ChatMode` | Interactive history | Helpers and web panel |
 |---|---|---|
@@ -141,7 +164,7 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 | `Isolated` | Private to each slot | No (stock Freehand) |
 | `Keep` (default) | Keep the installed mode. Fresh: `Shared`. Pre-extension profiles: `Agents` to avoid unexpected disclosure. | Depends on mode |
 
-**Before enabling Shared:** all participating slots can read messages, attachments, command results and helper reports. Continuing a chat sends its working context to the selected slot's model/provider. Titles, archiving **and deletion** are shared too. Use `Agents` or `Isolated` for unrelated projects or accounts. Logins, browser profiles, model settings and individual worker processes stay separate.
+**Before enabling Shared:** all participating slots can read messages, attachments, command results and helper reports. Continuing a chat sends its working context to the selected slot's model/provider. Titles, archiving **and deletion** are shared too. Use `Agents` or `Isolated` for unrelated projects or accounts. Logins, browser profiles and worker processes stay separate.
 
 For an existing installation, finish active turns and stop the old servers with `X` in the manager. Pull the update and run the installer again in PowerShell, using the same `-DataDir` and `-WslDistro` if customized:
 
@@ -150,13 +173,13 @@ git pull --ff-only
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -ChatMode Shared
 ```
 
-Open the slots again. Shared mode imports previous interactive chats once, preserving the original files. Subsequent edits made in older isolated windows are **not** merged. Incoming profiles get their own model and project settings. Old snapshots for undo are not transferred. `freehand` outside the manager, `-p` automation and the ChatGPT website do not use the shared conversation list.
+Open the slots again. Shared mode imports previous interactive chats once, preserving the original files. Subsequent edits made in older isolated windows are **not** merged. Project settings remain local. Old snapshots for undo are not transferred. `freehand` outside the manager, `-p` automation and the ChatGPT website do not use the shared conversation list.
 
 ### Helpers
 
 - Ask normally, or type `/agent Review the project without editing files` in a Freehand chat. The model can also discover `fh-agent --help` through its existing Bash tool. The extension adds a one-line hint, not a workflow.
 - Hover over the branch icon in the upper right for a quick view. Click the icon to inspect tasks, public steps, model, effort, duration, calls, token counts and results. Only the launching profile can stop its own active helpers. The panel labels are in Russian.
-- Helpers share the project files, permissions and usage limits of the launching slot. They have separate contexts and do not receive the whole parent chat. Avoid overlapping edits. No model is called just to synchronize history.
+- Helpers share the launching slot’s project files and permissions. Usage is charged to the selected account for each request. They have separate contexts and do not receive the whole parent chat. Avoid overlapping edits. No model is called just to synchronize history.
 
 **Compatibility:** the extension uses internal interfaces of `freehand-ai==0.1.5` installed via `uv` (Python 3.12). Clean installs select that version; existing installations are not downgraded. If running a different version, use `-ChatMode Isolated`. The manager does not modify the installed Freehand package. Reinstalling with `-ChatMode Isolated` disables the extension without deleting the shared store. Restart servers after mode changes.
 

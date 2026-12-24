@@ -40,7 +40,8 @@ with (
         FREEHAND_HOME=str(slot),
         FH_CHAT_MODE="Shared",
     )
-    from freehand import server, session
+    from freehand import server, session, ui
+    ui.offered_models = lambda cfg: ['mock', 'mock-alias']
     from freehand.runtime.agent import Agent
 
     runpy.run_path(str(root.parent / "studio.py"))["install"]()
@@ -77,6 +78,14 @@ with (
         agent.save_transcript()
         agent.save_meta()
     runpy.run_path(str(root / "freehand-web.py"))["enable"]()
+    # Synthetic local profiles only; no live quota or login requests.
+    import auto_chat
+    auto_chat.supported = lambda cfg: True
+    auto_chat.auth.Store.access_token = lambda self, *args, **kwargs: 'demo'
+    auto_chat.auth.list_models = lambda token: [{'slug':'mock'}, {'slug':'mock-alias'}]
+    auto_chat.profile = lambda n: dict(n=n,key=str(n),left=None,signal=False,checked=0,
+                                     status='unlinked',linked=False,blocked=False)
+    auto_chat.slots = lambda: range(1,3)
     # Different conversations with the same title, one pinned, one ordinary.
     a = session.create(work, interactive=True, web=True)
     session.set_title(a, "TEST_CHAT_A")
@@ -107,7 +116,7 @@ with (
         )
     )
     (jobs / "activity.json").write_text(
-        json.dumps({"model": "mock-model", "effort": "xhigh", "events": ["PUBLIC_STEP"]})
+        json.dumps({"model": "mock-model", "reported_model":"mock-snapshot", "effort": "xhigh", "events": ["PUBLIC_STEP"]})
     )
     (jobs / "request.txt").write_text("CHECK_TASK")
     # Draw a second slot's view of a first slot helper, use only a temporary profile.
@@ -116,10 +125,17 @@ with (
     assert page.count(b"// fh-fast-history:") == 1 and b"view.paced" not in page
     page += r"""
 window.addEventListener('load',async()=>{
- let step=0, realState;
+ let step=0, realState, savedState, folCount=0, pickerSaved=false;
  const originalFetch=window.fetch;
  let failNext=false;
  window.fetch=(url,...args)=>{
+   if (String(url).endsWith('/fh-recover')) {
+     const body=JSON.parse(args[0].body);
+     if (body.kind!=='after' || body.source!==2 || body.text!=='FOLLOW_TEXT')throw Error('wrong transfer');
+     folCount++;
+     return Promise.resolve(new Response(JSON.stringify({result:'started'}),{headers:{'Content-Type':'application/json'}}));
+   }
+   if(String(url).endsWith('/fh-helper-model') && JSON.parse(args[0].body).action==='set')pickerSaved=true;
    if(failNext && String(url).includes('/api/fh-agents')){
      failNext=false;return Promise.reject(new Error('Simulated temporary error'));
    }
@@ -155,7 +171,26 @@ window.addEventListener('load',async()=>{
     if(q('#send').hidden||!q('#fh-recover').hidden)return;
     q('#input').value=''; setState({...old,elsewhere:true,fh_action:{kind:'transfer',source:2,revision:'synthetic'}});
     if(q('#fh-recover').hidden||!q('#fh-recover').textContent.includes('здесь'))return;
-    setState(old);if(!q('#fh-recover').hidden||q('#send').hidden)return;
+    savedState=old;
+    q('#input').value='FOLLOW_TEXT';grow();
+    if(q('#fh-recover').textContent!=='После ответа')throw Error('follow action');
+    q('#fh-recover').click();step=100;
+  } else if(step===100 && q('dialog[open] .ink')){q('dialog[open] .ink').click();step++;}
+  else if(step===101 && fhFollow){
+    q('#fh-recover').click();if(fhFollow||folCount||q('#input').value!=='FOLLOW_TEXT')throw Error('cancel follow-up');
+    q('#fh-recover').click();step++;
+  }else if(step===102 && q('dialog[open] .ink')){q('dialog[open] .ink').click();step++;}
+  else if(step===103 && fhFollow){
+    setState({...savedState,fh_action:{kind:'resume',revision:'error'}});step++;
+  }else if(step===104 && !fhFollow){
+    if(folCount||q('#input').value!=='FOLLOW_TEXT')throw Error('failed owner sent text');
+    setState({...savedState,elsewhere:true,fh_action:{kind:'transfer',source:2,revision:'synthetic2'}});
+    q('#fh-recover').click();step++;
+  }else if(step===105 && q('dialog[open] .ink')){q('dialog[open] .ink').click();step++;}
+  else if(step===106 && fhFollow){setState(savedState);step++;}
+  else if(step===107 && !fhMoving && folCount===1){
+    if(q('#input').value!=='' || !q('#fh-recover').hidden||q('#send').hidden)throw Error('draft not sent');
+    step=1;
     if(q('.fh-sound')?.getAttribute('aria-pressed')!=='true')return;
     pointer(btn,'pointerover');step++;
   }
@@ -178,16 +213,38 @@ window.addEventListener('load',async()=>{
   }
   else if(step===9 && q('.fh-job .fh-report')){
     if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1 || !q('.fh-job .fh-flower') ||
-        q('.fh-job .fh-model').textContent!=='mock-model' || q('.fh-job .fh-effort').textContent!=='Extra High')return;
+        q('.fh-job .fh-model').textContent!=='API: mock-snapshot' || !q('.fh-job .fh-model').title.includes('mock-model') || q('.fh-job .fh-effort').textContent!=='Extra High')return;
     const summary=q('.fh-job summary');summary.click();summary.focus();
     const job=fhLast.data.agents[0];
     fhOpen.render({agents:[{...job,task:'A'.repeat(320),model:'m'.repeat(80),seconds:20}],slot:2},0);
     if(!q('.fh-stats').open || document.activeElement!==q('.fh-job summary') ||
        q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1)return;
     fhOpen.render(fhLast.data,0);
-    q('.fh-job .fh-report').click();step++;
+    if (q('#fh-auto').hidden)throw Error('no auto button');
+    q('#fh-auto').click();step=300;
+  }else if(step===300 && q('dialog[open] .fh-route-line')){
+    const slots=document.querySelectorAll('.fh-order input');
+    if(slots.length!==2||slots[0].checked||slots[1].checked)throw Error('auto not opt in');
+    slots[0].click(); slots[1].click();
+    q('.fh-route-line[data-slot="2"] button').click();
+    if(q('.fh-route-line').dataset.slot!=='2')throw Error('auto order');
+    q('.fh-route-actions .ink').click();step++;
+  }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
+    q('#fh-auto').click();step++;
+  }else if(step===302 && q('dialog[open] .fh-route-line')){
+    if(q('.fh-route-line').dataset.slot!=='2'||!q('.fh-route-line input').checked)throw Error('auto not saved');
+    q('.fh-route-actions button').click();step++;
+  }else if(step===303 && q('#fh-auto').textContent==='Авто'){
+    q('.fh-picker').click();step=200;
+  }else if(step===200 && q('.fh-model-select')){
+    const sel=q('.fh-model-select');if(sel.options.length!==3)throw Error('catalog');
+    sel.value='mock-alias';q('.fh-agent-dialog .ink').click();step++;
+  }else if(step===201 && pickerSaved && !q('dialog[open]')){
+    q('.fh-picker').click();step++;
+  }else if(step===202 && q('.fh-model-select')?.value==='mock-alias'){
+    q('.fh-agent-dialog .btn').click();q('.fh-job .fh-report').click();step=10;
   } else if (step===10 && q('.fh-output')?.textContent.includes('CHECK_RESULT') &&
-      q('.fh-output')?.textContent.includes('PUBLIC_STEP') && q('.fh-effort')?.title.includes('xhigh') && q('.fh-effort').textContent.includes('Extra High') &&
+      q('.fh-output')?.textContent.includes('PUBLIC_STEP') && q('.fh-output').textContent.includes('mock-model') && q('.fh-output').textContent.includes('mock-snapshot') && q('.fh-effort')?.title.includes('xhigh') && q('.fh-effort').textContent.includes('Extra High') &&
       q('.fh-job')?.textContent.includes('Профиль #1')){
     q('.fh-agent-dialog .btn').click();
     const next=[...document.querySelectorAll('#sessions .row')].find(n=>n.querySelector('.fh-name-tag') && !n.closest('#pinned-list'));
@@ -272,7 +329,7 @@ window.addEventListener('load',async()=>{
             print("rendered text:", re.sub("<[^>]+>", " ", page)[-1700:])
             raise AssertionError("Chrome interaction failed")
         print(
-            "PASS: Chrome: message and stop times, agent overview, read receipts, sound defaults, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
+            "PASS: Chrome: Auto priority + disable, helper picker, request vs API, cancel/error draft, one follow-up, message and stop times, agent overview, read receipts, sound defaults, draft, shared titles, hover, retry, Esc, focus, long labels, report and chat switch."
         )
     finally:
         httpd.shutdown()
