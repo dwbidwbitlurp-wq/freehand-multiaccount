@@ -26,7 +26,7 @@ def check(owner, revision, cancel_poll):
         def poll(ms):
             n.append(ms)
             if len(n) == 2:
-                (d / "stop").touch()
+                (d / "stop").write_text("")
             assert len(n) <= 2
 
         agent = SimpleNamespace(cancel=lambda: stops.append(len(n)))
@@ -50,4 +50,45 @@ check(2, "z", 2)
 check(1, "y", 2)
 print(
     "PASS: own turn stops helper; different turn and profile ignored; targeted Stop always works."
+)
+
+
+# The foreground launcher may disappear during a quota wait. Follow a live
+# Freehand host instead, without masking its shutdown or an explicit stop.
+def host_check(stop):
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        watched, stopped, calls = {11}, [], []
+
+        def poll(ms):
+            calls.append(ms)
+            if len(calls) == 1:
+                return [(11, 1)]
+            assert watched == {22}
+            if ms == 0:
+                return []
+            if stop:
+                (d / "stop").write_text("")
+                return []
+            return [(22, 1)]
+
+        fake = SimpleNamespace(
+            poll=poll, register=lambda n, _: watched.add(n), unregister=watched.remove
+        )
+        agent = SimpleNamespace(_fh_waiting=True, cancel=lambda: stopped.append(True))
+        with (
+            patch.dict(os.environ, {"FH_AGENT_HOST": "22222"}),
+            patch("select.poll", return_value=fake),
+            patch("os.pidfd_open", return_value=22, create=True),
+            patch("os.close") as close,
+        ):
+            worker["watch"](agent, d, 11, None, d, {})
+            close.assert_called_once_with(11)
+        assert calls == [300, 0, 300] and stopped == [True]
+
+
+host_check(True)
+host_check(False)
+print(
+    "PASS: foreground timeout during wait follows live host; user stop and host exit still cancel."
 )

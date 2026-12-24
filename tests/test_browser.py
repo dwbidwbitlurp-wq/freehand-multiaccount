@@ -134,8 +134,31 @@ with (
 window.addEventListener('load',async()=>{
  let step=0, realState, savedState, folCount=0, pickerSaved=false;
  const originalFetch=window.fetch;
+ let autoPoll, pollId, injectReading=false, reads=0, checks=0, routeSaves=0;
+ const startTimer=window.setInterval.bind(window),clearTimer=window.clearInterval.bind(window);
+ window.setInterval=(cb,ms,...a)=>{
+   const id=startTimer(cb,ms,...a);
+   if(ms===10000&&cb.name==='refresh'){autoPoll=cb;pollId=id;}
+   return id;
+ };
+ window.clearInterval=id=>{if(id===pollId){autoPoll=null;pollId=null;}clearTimer(id);};
  let failNext=false;
  window.fetch=(url,...args)=>{
+   if(String(url).endsWith('/fh-auto')&&JSON.parse(args[0].body).action==='save')routeSaves++;
+   if(String(url).endsWith('/fh-auto')&&JSON.parse(args[0].body).action==='check_now'){
+     checks++;
+     return Promise.resolve(new Response(JSON.stringify({...view.state.fh_auto,manual_until:Date.now()/1000+60}),{headers:{'Content-Type':'application/json'}}));
+   }
+   if(injectReading && String(url).endsWith('/fh-auto') && JSON.parse(args[0].body).action==='get'){
+     reads++;
+     return originalFetch(url,...args).then(async response=>{
+       const body=await response.json();
+       if(!Array.isArray(body.rows))throw Error('missing auto rows');
+       body.rows.find(r=>r.n===3).five_hour=96;
+       body.retryable=[1];
+       return new Response(JSON.stringify(body),{headers:{'Content-Type':'application/json'}});
+     });
+   }
    if (String(url).endsWith('/fh-recover')) {
      const body=JSON.parse(args[0].body);
      if (body.kind!=='after' || body.source!==2 || body.text!=='FOLLOW_TEXT')throw Error('wrong transfer');
@@ -234,6 +257,7 @@ window.addEventListener('load',async()=>{
     pointer(btn,'pointerover');step++;
   }
   else if(step===2 && mini && row && mini.textContent.includes('demo')){
+    if(!row.querySelector('time.fh-started')?.dateTime || !row.querySelector('time.fh-started').textContent.includes('Вызов'))throw Error('no launch time');
     const r=mini.getBoundingClientRect();if(r.left<0||r.right>innerWidth||r.bottom>innerHeight)return;
     pointer(btn,'pointerout',mini);pointer(mini,'pointerenter',btn);step++;
   } else if(step===3 && row){failNext=true;fhUpdate(true);step++;}
@@ -253,6 +277,7 @@ window.addEventListener('load',async()=>{
   else if(step===9 && q('.fh-job .fh-report')){
     if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1 || !q('.fh-job .fh-flower') ||
         q('.fh-job .fh-model').textContent!=='API: mock-snapshot' || !q('.fh-job .fh-model').title.includes('mock-model') || q('.fh-job .fh-effort').textContent!=='Extra High')return;
+    if(!q('.fh-job time.fh-started')?.dateTime)throw Error('missing launch time in drawer');
     const summary=q('.fh-job summary');summary.click();summary.focus();
     const job=fhLast.data.agents[0];
     fhOpen.render({agents:[{...job,task:'A'.repeat(320),model:'m'.repeat(80),seconds:20}],slot:2},0);
@@ -279,18 +304,22 @@ window.addEventListener('load',async()=>{
     all.click();if(q('.fh-sequence').textContent!=='#3 → #4 → #1'||q('.fh-waiting').textContent!=='Ждут сброса: #6 → #5')throw Error('select all');
     all.click();cycle.click();if(q('.fh-interval').disabled||q('.fh-route-actions .ink').disabled)throw Error('cycle without reserves');
     q('.fh-interval').value='10';q('.fh-sort[data-key="five_hour_reset"]').click();
-    if(getOrder()!=='4,3,1,6,5,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
+    if(getOrder()!=='4,3,6,5,1,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
     const third=q('.fh-route-line[data-slot="3"]');
     if(third.querySelector('[data-limit="five_hour"]').textContent!=='100%' || third.querySelector('[data-limit="week"]').textContent!=='14%')throw Error('wrong windows');
     if(q('.fh-order').scrollWidth>q('.fh-order').clientWidth+1)throw Error('overflow');
     q('.fh-sort[data-key="week"]').click();
-    if(getOrder()!=='4,3,1,6,5,7')throw Error('week order '+getOrder());
+    if(getOrder()!=='4,3,5,6,1,7')throw Error('week order '+getOrder());
     if(q('.fh-route-line[data-slot="2"]'))throw Error('primary in reserve list');
     const b=q('.fh-route-line[data-slot="1"] input');
-    if(b.checked||!q('.fh-route-line[data-slot="7"] input').disabled)throw Error('not opt-in');
+    if(b.checked||q('.fh-route-line[data-slot="7"] input').disabled)throw Error('temporary error not selectable');
+    const moveUp=n=>q(`.fh-route-line[data-slot="${n}"] .fh-move`).click();
+    moveUp(1);moveUp(6);moveUp(7);
+    if(getOrder()!=='4,3,5,6,7,1')throw Error('disabled when waiting '+getOrder());
+    q('.fh-sort[data-key="week"]').click();
     b.click();q('.fh-route-line[data-slot="3"] input').click();q('.fh-route-line[data-slot="4"] input').click();
     q('.fh-route-line[data-slot="3"] button').click();
-    if(getOrder()!=='3,4,1,6,5,7'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
+    if(getOrder()!=='3,4,5,6,7,1'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
     q('.fh-route-line[data-slot="4"] input').click();
     if(q('.fh-sequence').textContent!=='#3 → #1')throw Error('unknown last');
     all.click();if(!all.checked||!q('.fh-route-line[data-slot="6"] input').checked)throw Error('low-week slot not selected');
@@ -300,9 +329,27 @@ window.addEventListener('load',async()=>{
   }else if(step===302 && q('dialog[open] .fh-route-line')){
     if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('auto not saved');
     if(!q('#fh-wait-reset').checked||q('.fh-interval').value!=='10'||!q('#fh-check-all').checked||!q('.fh-route-line[data-slot="6"] input').checked||!q('.fh-waiting').textContent.includes('#6'))throw Error('all not persisted');
+    if(!q('.fh-route-line[data-slot="7"] input').checked)throw Error('failed meter deselected');
+    if(!autoPoll)throw Error('no cache reader');
+    const b=q('.fh-route-line[data-slot="1"] input');b.click();b.focus();window.testRow=b;
+    injectReading=true;step=390;autoPoll();autoPoll();
+  }else if(step===390 && q('.fh-route-line[data-slot="3"] [data-limit="five_hour"]')?.textContent==='96%'){
+    const b=q('.fh-route-line[data-slot="1"] input');
+    if(reads!==1||b!==window.testRow||b.checked||document.activeElement!==b||!b.parentElement.textContent.includes('Ждёт проверки'))throw Error('cache refresh lost user edits');
+    injectReading=false;b.click();
+    view.state.fh_auto={...view.state.fh_auto,current:null,primary:2,next_check:Date.now()/1000+300};
+    window.dispatchEvent(new Event('freehand-state'));
+    const now=q('.fh-now');if(!now||now.hidden||now.disabled)throw Error('manual control missing');
+    now.click();now.click();step=391;
+  }else if(step===391&&q('.fh-now')?.textContent.includes('Через')){
+    if(checks!==1||!q('.fh-now').disabled)throw Error('manual button debounce');
+    view.state.fh_auto={...view.state.fh_auto,current:2,next_check:null};
+    window.dispatchEvent(new Event('freehand-state'));
+    if(!q('.fh-now').hidden||!q('#fh-auto').textContent.includes('#2'))throw Error('resume event not applied');
     q('.fh-route-close').click();step=304;
   }else if(step===304 && !q('dialog[open]')){
-    if(!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');
+    if(autoPoll||pollId)throw Error('leaking cache reader');
+    if(routeSaves!==1||!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');
     q('#fh-auto').click();step++;
   }else if(step===305 && q('dialog[open] .fh-off')){
     const off=q('.fh-routing .fh-off'),save=q('.fh-save');

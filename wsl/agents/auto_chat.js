@@ -50,7 +50,9 @@ function fhRenderAuto(){
   b.setAttribute('aria-label',`Авто. ${b.title}`);
   const badge=document.querySelector('dialog[open].fh-routing .fh-route-state');
   if(badge && badge.dataset.sid===view.session){
-    badge.textContent=`Окно #${local}`+(live?` · API #${live}`:'');badge.title=b.title;
+    const caption=`Окно #${local}`+(live?` · API #${live}`:'');
+    if(badge.textContent!==caption)badge.textContent=caption;
+    badge.title=b.title;
   }
 }
 const fhChooseRoute=guard(async ()=>{
@@ -58,6 +60,7 @@ const fhChooseRoute=guard(async ()=>{
   const url=`/api/sessions/${sid}/fh-auto`;
   const info=await api(url,{action:'get'});
   if(sid!==view.session)return;
+  let stop;
   const choice=await openDialog((box,done)=>{
     const list=el('div','fh-order'), bar=el('div','fh-route-actions');
     const title=el('h2','','Авто · этот чат'), top=el('div','fh-route-top');
@@ -65,25 +68,29 @@ const fhChooseRoute=guard(async ()=>{
     const close=fhButton('fh-route-close','',()=>done(null),'close');
     close.title='Закрыть без сохранения';close.setAttribute('aria-label',close.title);
     const active=info.mode==='auto';
-    const current=info.current||info.local;
-    const primary=info.rows.find(p=>p.n===current);
-    const rows=info.rows.filter(p=>p.n!==current);
+    // Keep consent, identity and order in the draft. Only the readings are live.
+    const draft=(p,selected=false)=>({n:p.n,key:p.key,data:p,selected,unknown:!!p.unknown});
+    const order=info.rows.map(p=>draft(p,active&&p.selected));
+    let state=info,sort=info.priority||'auto';
+    const mainSlot=()=>state.current||state.primary||info.local;
+    const primary=()=>order.find(r=>r.n===mainSlot());
+    const reserves=()=>order.filter(r=>r.n!==mainSlot());
+    const available=r=>!!r?.key&&r.data?.available!==false&&r.data?.key===r.key;
+    const selected=()=>reserves().filter(r=>r.selected&&available(r));
+    const entry=({n,key,unknown})=>({n,key,unknown});
+    function select(r,checked){
+      if(!available(r)||checked===r.selected)return;
+      r.selected=checked;r.unknown=checked&&!r.data.signal;
+    }
     const status=el('span','fh-route-state');status.dataset.sid=sid;
     const live=view.state?.studio_wire;
     status.textContent=`Окно #${info.local}`+(live?.live&&live.api_slot?` · API #${live.api_slot}`:'');
     status.title=$('fh-auto').title;
     top.append(title,status,close);
-    const fixed=el('div','fh-route-primary');fixed.dataset.slot=current;
-    const mainLabel=info.mode==='auto'&&!info.current?'При запуске':'Основной';
-    fixed.append(el('strong','',`${mainLabel} #${current}`));
+    const fixed=el('div','fh-route-primary');
     const queue=el('div','fh-route-queue'), sequence=el('span','fh-sequence');
     sequence.setAttribute('aria-live','polite');
     queue.append(el('span','','Резерв'),sequence);
-    // Show unknown balances last among selected reserves. Keep spent and
-    // unavailable accounts out of the default selection, and never auto-opt in.
-    const unknown=p=>p.left==null;
-    const selected=()=>rows.filter(p=>p.selected&&!p.blocked);
-    const entry=({n,key,unknown})=>({n,key,unknown});
     const mode=el('div','fh-cycle'),description=el('p','fh-cycle-explain');
     const cycle=el('input');cycle.type='checkbox';cycle.checked=[5,10].includes(info.interval);
     cycle.disabled=!info.supported;cycle.id='fh-wait-reset';
@@ -96,54 +103,78 @@ const fhChooseRoute=guard(async ()=>{
     toggle.title='Выбрать все резервы, включая ожидающие сброса';toggle.setAttribute('aria-label',toggle.title);
     const all=el('label','fh-all');all.append(toggle,el('span','','Все'));
     toggle.onchange=()=>{
-      for(const p of rows)if(!p.blocked){p.selected=toggle.checked;p.unknown=!p.signal&&p.selected;}
+      for(const r of reserves())select(r,toggle.checked);
       draw();
     };
-    queue.append(all);
-    const waiting=el('div','fh-waiting');waiting.hidden=true;
-    const save=fhButton(active?'btn fh-save':'btn ink fh-enable',active?'Сохранить':'Включить авто',
-      ()=>done({mode:'auto',primary:entry(primary),priority:sort,expected_current:info.current??null,interval:cycle.checked?Number(minutes.value):0,order:selected().map(entry)}));
+    const waiting=el('div','fh-waiting'),notice=el('p','fh-route-warning');
+    let pendingCheck=false,checkClock;
+    const checkNow=fhButton('btn fh-now','Проверить сейчас',guard(async()=>{
+      if(pendingCheck||checkNow.disabled||!state.next_check||sid!==view.session)return;
+      pendingCheck=true;showCheck();
+      try{
+        const result=await api(url,{action:'check_now',version:info.version,next_check:state.next_check});
+        if(!closed&&sid===view.session&&box.open){apply(result);void refresh();}
+      }finally{pendingCheck=false;if(!closed)showCheck();}
+    }));
+    function showCheck(){
+      clearTimeout(checkClock);
+      checkNow.hidden=!active||!cycle.checked||!state.next_check;
+      if(checkNow.hidden)return;
+      const left=Math.max(0,Math.ceil((state.manual_until||0)-Date.now()/1000));
+      const running=pendingCheck||state.next_check*1000<=Date.now();
+      checkNow.disabled=conflict||!save.hidden||running||left>0;
+      text(checkNow,running?'Проверяем…':left?`Через ${left} с`:'Проверить сейчас');
+      checkNow.title=!save.hidden?'Сначала сохраните очередь':'Одна проверка в минуту на весь чат. Если есть работа, она продолжится.';
+      if(left&&!running)checkClock=setTimeout(showCheck,1000);
+    }
+    mode.insertBefore(checkNow,minutes);
+    queue.append(all,waiting);
+    const save=fhButton(active?'btn fh-save':'btn ink fh-enable',active?'Сохранить':'Включить авто',()=>{
+      if(save.disabled)return;
+      done({mode:'auto',primary:entry(primary()),priority:sort,expected_current:state.current??null,
+        interval:cycle.checked?Number(minutes.value):0,order:selected().map(entry)});
+    });
     save.title='Основной профиль не меняется при выборе резерва';
-    // Each quota window has its own thresholds. The columns and sort use
-    // the actual window durations; an absent window is never assumed to be 0%.
     const heading=el('div','fh-route-head');
     const cols=[['five_hour','5 ч'],['week','Неделя']];
     const blockedText={duplicate:'Повтор аккаунта',signed_out:'Нужен вход',denied:'Нет доступа',mismatch:'Другая почта',
       banned:'Блокировка',suspended:'Приостановлен',deactivated:'Деактивирован',
       subscription_expired:'Подписка истекла',throttled:'Пауза сервиса'};
     const percent=x=>x==null?'—':`${x}%`;
-    const unavailable=!primary||primary.blocked||Boolean(info.current&&!primary.selected);
-    if(unavailable)fixed.append(el('span','fh-primary-error','Проверьте вход'));
-    else {
-      if(!primary.signal&&primary.left!=null)fixed.append(el('span','fh-cache',primary.status==='error'?'сбой':'кэш'));
-      if(primary.left==null)fixed.append(el('span','', 'Нет данных о лимитах'));
-      else for(const [key,caption] of cols){
-        const meter=el('span','fh-meter',caption+' ');meter.append(el('b','',percent(primary[key])));
-        const reset=fhResetLabel(primary,key);if(reset)meter.append(reset);fixed.append(meter);
-      }
-    }
-    const paused=p=>p.reserve_low||Boolean(info.interval&&p.spent);
-    const group=p=>p.blocked?3:paused(p)?2:unknown(p)?1:0;
-    const now=Date.now()/1000;
-    const resetAt=(p,key)=>p.resets?.[key]>now?p.resets[key]:Infinity;
-    const due=p=>p.waiting_for?.length?Math.max(...p.waiting_for.map(key=>resetAt(p,key))):Infinity;
-    function compare(a,b,key){
-      const diff=group(a)-group(b);
-      if(diff)return diff;
-      if(paused(a)&&paused(b))return due(a)-due(b)||a.n-b.n;
-      if(key==='manual'||a.blocked||unknown(a))return 0;
-      const col=key==='auto'?'five_hour':key.replace(/_reset$/,'');
-      const reset=resetAt(a,col)-resetAt(b,col)||0;
-      const balance=(b[col]??-1)-(a[col]??-1);
-      if(key==='auto')return Number(b[col]===100)-Number(a[col]===100)||reset||balance||b.left-a.left||a.n-b.n;
-      return (key.endsWith('_reset')?reset||balance:balance||reset)||b.left-a.left||a.n-b.n;
-    }
-    let sort=info.priority||'auto';
+    const checking=p=>state.retryable?.includes(p.n);
+    const skipped=p=>state.skipped?.includes(p.n);
+    const pending=p=>checking(p)||skipped(p)||p.blocked;
+    const paused=p=>p.reserve_low||p.spent;
+    const group=p=>pending(p)?3:paused(p)?2:p.left==null?1:0;
     function reorder(key){
-      sort=key;rows.sort((a,b)=>compare(a,b,key));draw();list.scrollTop=0;
+      sort=key;
+      const now=Date.now()/1000;
+      const resetAt=(p,col)=>p.resets?.[col]>now?p.resets[col]:Infinity;
+      const due=p=>p.waiting_for?.length?Math.max(...p.waiting_for.map(k=>resetAt(p,k))):Infinity;
+      const col=key==='auto'?'five_hour':key.replace(/_reset$/,'');
+      const rows=reserves();
+      // Only “Приоритет” groups by readiness. A column click compares that
+      // column across the whole queue, including exhausted and waiting rows.
+      if(key!=='manual')rows.sort((x,y)=>{
+        if(!available(x)||!available(y))return Number(available(y))-Number(available(x));
+        const a=x.data,b=y.data;
+        if(key==='auto'){
+          const diff=group(a)-group(b);
+          if(diff)return diff;
+          if(group(a)===2)return due(a)-due(b)||a.n-b.n;
+          if(group(a)!==0)return 0;
+        }
+        const reset=resetAt(a,col)-resetAt(b,col)||0;
+        const balance=(b[col]??-1)-(a[col]??-1);
+        if(key==='auto')return Number(b[col]===100)-Number(a[col]===100)||reset||balance||b.left-a.left||a.n-b.n;
+        return (key.endsWith('_reset')?reset||balance:balance||reset)||0;
+      });
+      let i=0;
+      for(let j=0;j<order.length;j++)if(order[j].n!==mainSlot())order[j]=rows[i++];
+      draw();
     }
     const smart=fhButton('fh-sort','Приоритет',()=>reorder('auto'));
-    smart.dataset.key='auto';smart.title='Полные 5 ч, затем ближайший сброс. Недоступные — отдельно.';heading.append(smart);
+    smart.dataset.key='auto';smart.title='Полные 5 ч, затем ближайший сброс. Ожидающие — в конце.';heading.append(smart);
     for(const [key,text] of cols){
       const btn=fhButton('fh-sort',text,()=>reorder(key));
       btn.dataset.key=key;btn.title=`Сначала больший остаток: ${text}`;btn.setAttribute('aria-label',btn.title);
@@ -152,90 +183,162 @@ const fhChooseRoute=guard(async ()=>{
       sortReset.setAttribute('aria-label',sortReset.title);col.append(btn,sortReset);heading.append(col);
     }
     heading.append(el('span','fh-priority','Порядок'));
-    function details(p,name){
-      const known=!p.blocked && p.left!=null && (p.five_hour!=null||p.week!=null);
-      const identity=el('span','fh-identity');identity.append(el('b','',`#${p.n}`));
-      if(p.reserve_low){
-        const stamp=due(p);const tag=el('span','fh-was',p.waiting_for.includes('week')?'мало за неделю':'мало за 5 ч');
-        tag.title=Number.isFinite(stamp)?'Ожидаемый сброс: '+fhQuotaDate(stamp):'Не подходит для резерва';identity.append(tag);
-      }else if(p.n===info.warm)identity.append(el('span','fh-here','резерв'));
-      else if(p.n===info.local && p.n!==current)identity.append(el('span','fh-here','здесь'));
-      else if(p.spent)identity.append(el('span','fh-was','пройден'));
-      if(known && !p.signal){
-        const stamp=el('span','fh-cache',p.status==='error'?'сбой':p.age>=60?`кэш ${p.age<3600?Math.floor(p.age/60)+'м':Math.floor(p.age/3600)+'ч'}`:'кэш');
-        stamp.title=p.measured?`Последняя удачная проверка: ${new Date(p.measured*1000).toLocaleString('ru-RU')}`:'Нет свежих данных';
-        identity.append(stamp);
-      }
-      name.append(identity);
-      if(!known){
-        const msg=p.blocked?(blockedText[p.status]||'Проверьте доступ'):
-          p.status==='error'?'Сбой проверки':p.left!=null?`Другое окно: ${percent(p.left)}`:'Нет данных';
-        name.append(el('span','fh-quota-missing',msg));return;
-      }
-      for(const [key,caption] of cols){
-        const value=p[key],cell=el('span','fh-quota',percent(value));
-        cell.dataset.limit=key;
-        const weekly=key==='week';
-        cell.dataset.level=value==null?'missing':value<=(weekly?1:5)?'empty':
-          (weekly?value<4:value<=10)?'low':'ok';
-        cell.title=`${caption}: ${value==null?'нет данных':`осталось ${percent(value)}`}`;
-        if(weekly && value!=null && value<4)cell.title+=' · Не берём в резерв при остатке меньше 4%';
-        const meter=el('span','fh-meter'),reset=fhResetLabel(p,key);
-        if(reset)cell.title+=' · '+reset.title;
-        cell.setAttribute('aria-label',cell.title);meter.append(cell);if(reset)meter.append(reset);name.append(meter);
-      }
+    function text(node,value){
+      if(node.textContent!==value)node.textContent=value;
     }
-    let initial;
+    function reason(p,main){
+      if(p.needs_login)return 'Нужен вход';
+      if(checking(p))return 'Ждёт проверки';
+      if(skipped(p))return 'Временно пропущен';
+      if(p.blocked||p.status==='error')return p.status==='signed_out'?'Сбой авторизации':blockedText[p.status]||'Сбой проверки';
+      if(p.spent)return state.interval?'Ждёт сброса':'Исчерпан';
+      if(state.trial?.includes(p.n))return 'Без счётчика';
+      if(p.reserve_low&&(!main||!state.current)){
+        const windows=p.waiting_for||[];
+        return windows.length>1?'Ждёт обоих сбросов':windows.includes('week')?'Мало за неделю':'Мало за 5 ч';
+      }
+      if(p.n===state.warm)return 'Резерв';
+      if(!main&&p.n===info.local)return 'Это окно';
+      if(p.left==null)return 'Без счётчика';
+      return main&&active&&!state.current?'На паузе':p.signal?'Готов':'';
+    }
+    // The label, inputs, meters and buttons keep their DOM identity across polls.
+    function readout(parent,main=false){
+      const identity=el('span','fh-identity'),number=el(main?'strong':'b');
+      const tag=el('span','fh-was'),cache=el('span','fh-cache');
+      identity.append(number,tag,cache);parent.append(identity);
+      const meters=cols.map(([key,caption])=>{
+        const meter=el('span','fh-meter'),cell=el('span','fh-quota');
+        cell.dataset.limit=key;
+        if(main)meter.append(caption+' ');
+        meter.append(cell);parent.append(meter);
+        return p=>{
+          const value=p[key],weekly=key==='week';
+          text(cell,percent(value));
+          cell.dataset.level=value==null?'missing':value<=(weekly?1:5)?'empty':
+            (weekly?value<4:value<=10)?'low':'ok';
+          const reset=fhResetLabel(p,key),old=meter.querySelector('.fh-reset');
+          if(!reset)old?.remove();
+          else if(!old)meter.append(reset);
+          else {text(old,reset.textContent);old.title=reset.title;}
+          cell.title=`${caption}: ${value==null?'нет данных':`осталось ${percent(value)}`}`;
+          if(weekly&&value!=null&&value<4)cell.title+=' · Не берём в резерв при остатке меньше 4%';
+          if(reset)cell.title+=' · '+reset.title;
+          cell.setAttribute('aria-label',cell.title);
+        };
+      });
+      const missing=el('span','fh-quota-missing');parent.append(missing);
+      return r=>{
+        const p=r?.data,ok=available(r),known=ok&&(p.five_hour!=null||p.week!=null);
+        const label=active&&!state.current?'При запуске':'Основной';
+        text(number,(main?label+' ':'')+'#'+(r?.n??mainSlot()));
+        const why=ok?reason(p,main):p?.key&&p.key!==r.key?'Аккаунт сменился':blockedText[p?.status]||'Нужен вход';
+        text(tag,why);tag.hidden=!why;
+        tag.className=main&&!ok?'fh-primary-error':ok&&p.n===state.warm&&!pending(p)?'fh-here':'fh-was';
+        const age=known&&!p.signal?p.age:null;
+        const cached=known&&!p.signal?'кэш'+(age>=3600?` ${Math.floor(age/3600)}ч`:age>=60?` ${Math.floor(age/60)}м`:''):'';
+        text(cache,cached);cache.hidden=!cached;
+        identity.title=[why,ok&&skipped(p)&&blockedText[p.status],cached,p?.measured&&ok?'Проверка: '+new Date(p.measured*1000).toLocaleString('ru-RU'):''].filter(Boolean).join(' · ');
+        missing.hidden=known;
+        text(missing,!ok?'—':p.left!=null?`Другое окно: ${percent(p.left)}`:'Нет данных');
+        for(const meter of parent.querySelectorAll('.fh-meter'))meter.hidden=!known;
+        if(known)for(const render of meters)render(p);
+      };
+    }
+    const renderPrimary=readout(fixed,true);
+    let initial,conflict=false;
     function update(){
-      const route=selected().filter(p=>!paused(p)).map(p=>'#'+p.n).join(' → ');
-      const wait=selected().filter(paused).map(p=>'#'+p.n).join(' → ');
-      sequence.textContent=route||(wait?'Нет готовых':'Отметьте профили ниже');sequence.title=route;
-      waiting.hidden=!wait;waiting.textContent=wait?'Ждут сброса: '+wait:'';
-      const total=rows.filter(p=>!p.blocked).length,count=selected().length;
+      const rows=reserves(),chosen=selected();
+      const ready=chosen.filter(({data:p})=>!pending(p)&&!paused(p));
+      const wait=chosen.filter(({data:p})=>!pending(p)&&paused(p));
+      const names=items=>items.map(r=>'#'+r.n).join(' → ');
+      const route=names(ready);
+      text(sequence,route||(chosen.length?'Нет готовых':'Отметьте профили ниже'));sequence.title=route;
+      const delay=wait.length?(!state.interval&&wait.some(r=>r.data.spent)?'Исчерпаны: ':'Ждут сброса: ')+names(wait):'';
+      waiting.hidden=!delay;text(waiting,delay);waiting.title=delay;
+      const total=rows.filter(available).length,count=chosen.length;
       toggle.checked=total>0&&count===total;toggle.indeterminate=count>0&&count<total;
-      toggle.disabled=!info.supported||!total;
-      minutes.disabled=!cycle.checked||!info.supported;
-      description.textContent=cycle.checked?'Цикл: после исчерпания ждём сброса и проверяем очередь по порядку.':'Один проход: когда лимиты закончатся, задача остановится.';
-      const signature=JSON.stringify([sort,cycle.checked?minutes.value:null,selected().map(p=>p.n)]);
+      toggle.disabled=!state.supported||!total;
+      cycle.disabled=!state.supported;minutes.disabled=!cycle.checked||!state.supported;
+      text(description,cycle.checked?'После исчерпания лимитов ждём сброса и проверяем очередь по порядку.':'Один проход: когда лимиты закончатся, задача остановится.');
+      const chosenIds=order.filter(r=>r.selected).map(r=>r.n);
+      const signature=JSON.stringify([sort,cycle.checked?minutes.value:null,sort==='manual'?chosenIds:chosenIds.sort((a,b)=>a-b)]);
       if(initial===undefined)initial=signature;
       save.hidden=active&&signature===initial;
-      save.disabled=!info.supported||unavailable||(!route&&!cycle.checked);
+      const main=primary();
+      // Never promote an account first discovered by a background read.
+      const original=info.rows.find(p=>p.n===mainSlot());
+      const invalid=!available(main)||!original||
+        (active&&(state.current||state.primary)&&(!original.selected||!main.data.selected));
+      const message=conflict?'Настройки изменились в другом окне. Откройте «Авто» заново.':
+        !state.supported?'Нужен вход в ChatGPT через Freehand.':invalid?'Проверьте вход в основной профиль.':
+        state.next_check?'Ждём сброса · следующая проверка '+fhQuotaDate(state.next_check):
+        active&&!state.current?'Очередь исчерпана. Выберите резерв.':'';
+      notice.hidden=!message;text(notice,message);
+      save.disabled=conflict||!state.supported||invalid||(!count&&!cycle.checked);
+      showCheck();
     }
+    function createRow(r){
+      const line=el('div','fh-route-line'),name=el('label'),chk=el('input');chk.type='checkbox';
+      line.dataset.slot=r.n;
+      chk.setAttribute('aria-label',`Профиль #${r.n}`);
+      chk.onchange=()=>{select(r,chk.checked);update();};
+      name.append(chk);line.append(name);
+      const render=readout(name);
+      const moves=[-1,1].map(delta=>{
+        const move=fhButton('fh-move','',()=>{
+          const rows=reserves(),other=rows[rows.indexOf(r)+delta];
+          if(!other)return;
+          const i=order.indexOf(r),j=order.indexOf(other);
+          sort='manual';[order[i],order[j]]=[order[j],order[i]];draw();
+          (move.disabled?chk:move).focus({preventScroll:true});
+          line.scrollIntoView({block:'nearest'});
+        },delta<0?'up':'down');
+        move.title=`#${r.n} · ${delta<0?'выше':'ниже'}`;move.setAttribute('aria-label',move.title);
+        line.append(move);return move;
+      });
+      return {line,refresh(i,length){
+        const ok=available(r);
+        if(!ok)line.dataset.blocked='true';else delete line.dataset.blocked;
+        line.title=ok&&r.data.left==null?'Без подтверждённых лимитов: переход по ответу API о квоте':'';
+        chk.checked=ok&&r.selected;chk.disabled=!ok||!state.supported;
+        moves[0].disabled=i===0;moves[1].disabled=i===length-1;
+        render(r);
+      }};
+    }
+    const empty=el('p','fh-no-reserve','Нет других профилей с входом в Freehand.');
+    list.append(heading,empty);
     function draw(){
+      const focus=document.activeElement,focused=list.contains(focus);
+      const scroll=list.scrollTop,outer=box.scrollTop;
       for(const btn of heading.querySelectorAll('button'))btn.setAttribute('aria-pressed',String(btn.dataset.key===sort));
-      list.replaceChildren(heading);
-      rows.forEach((p,i)=>{
-        const line=el('div','fh-route-line'),name=el('label'),chk=el('input');chk.type='checkbox';
-        line.dataset.slot=p.n;
-        if(p.blocked)line.dataset.blocked='true';
-        if(!p.blocked && p.left==null)line.title='Без подтверждённых лимитов: переход по ответу API о квоте';
-        chk.setAttribute('aria-label',`Профиль #${p.n}`);chk.checked=p.selected&&!p.blocked;chk.disabled=p.blocked||!info.supported;
-        chk.onchange=()=>{p.selected=chk.checked;p.unknown=!p.signal&&chk.checked;update();};
-        name.append(chk);details(p,name);
-        line.append(name);
-        for(const delta of [-1,1]){
-          const to=i+delta,move=fhButton('fh-move','',()=>{
-            sort='manual';[rows[i],rows[to]]=[rows[to],rows[i]];draw();
-            const row=list.querySelectorAll('.fh-route-line')[to];
-            const again=row.querySelectorAll('.fh-move')[delta<0?0:1];
-            (again.disabled?row.querySelector('input'):again).focus({preventScroll:true});
-            row.scrollIntoView({block:'nearest'});
-          },delta<0?'up':'down');
-          move.title=`#${p.n} · ${delta<0?'выше':'ниже'}`;move.setAttribute('aria-label',move.title);
-          move.disabled=to<0||to>=rows.length||group(p)>0||group(rows[to])!==group(p);line.append(move);
-        }
-        list.append(line);
-      });update();
+      const main=primary(),rows=reserves();
+      fixed.dataset.slot=mainSlot();renderPrimary(main);
+      main?.ui?.line.remove();
+      empty.hidden=rows.length>0;
+      let previous=heading;
+      rows.forEach((r,i)=>{
+        r.ui??=createRow(r);
+        const {line,refresh}=r.ui;
+        if(previous.nextSibling!==line)list.insertBefore(line,previous.nextSibling);
+        previous=line;refresh(i,rows.length);
+      });
+      update();
+      if(focused&&document.activeElement!==focus){
+        const fallback=focus.isConnected&&!focus.disabled?focus:focus.closest('.fh-route-line')?.querySelector('button:enabled,input:enabled');
+        (fallback?.isConnected?fallback:smart).focus({preventScroll:true});
+      }
+      if(list.scrollTop!==scroll)list.scrollTop=scroll;
+      if(box.scrollTop!==outer)box.scrollTop=outer;
     }
-    for(const p of rows)if(info.mode!=='auto'||(p.spent&&!info.interval))p.selected=false;
     reorder(sort);
     const guide=el('details','fh-route-guide');
     guide.append(el('summary','','Как работает'),
-      el('p','','«Все» сохраняет и ожидающих сброса. Они остаются отмеченными и возвращаются в резерв после подтверждения лимитов.'),
+      el('p','','«Все» включает и ожидающих. Сбой или временный пропуск не снимает галочку. Стрелки задают ручной порядок независимо от статуса.'),
       el('p','','Приоритет: полные 5 ч, затем ближайший сброс. Без показаний — после готовых. Если не хватает обоих лимитов, ждём обоих сбросов. Галочки и стрелки меняют только резерв. После выключения каждый агент использует аккаунт своего сервера.'),
-      el('p','','Проверка каждые 10 с. Резерв → переход: 5 ч — 10% → 5%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
+      el('p','','Окно читает кэш примерно раз в 10 с, без отдельной проверки лимитов. Резерв → переход: 5 ч — 10% → 5%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
       el('p','','Переход без открытия новых вкладок. Если после выбора резерва пропали данные, переход сразу. Без счётчика — по ответу API об исчерпании квоты.'),
-      el('p','','«Сброс» сортирует по ближайшему времени. При наведении — точная дата. Без счётчика для повторного входа нужен срок сброса от сервиса.'),
+      el('p','','Нажмите на лимит, чтобы отсортировать по остатку, или на «Сброс» — по ближайшему времени. При наведении — точная дата. Без счётчика после паузы пробуем продолжить саму задачу. Если сервис указал срок сброса, ждём до него.'),
       el('p','','Очередь общая для чата и его помощников. Оставьте исходный сервер включённым.'));
     bar.append(save);
     if(active){
@@ -257,17 +360,49 @@ const fhChooseRoute=guard(async ()=>{
       });
       bar.append(off);
     }
-    box.append(top,fixed,queue,waiting,list);
-    if(!rows.length)list.append(el('p','fh-no-reserve','Нет других профилей с входом в Freehand.'));
-    if(!info.supported||!primary)box.append(el('p','fh-route-warning','Нужен вход в ChatGPT через Freehand.'));
-    else if(info.next_check)box.append(el('p','fh-waiting','Ждём сброса · следующая проверка '+fhQuotaDate(info.next_check)));
-    else if(info.mode==='auto'&&!info.current)box.append(el('p','fh-route-warning','Очередь исчерпана. Выберите резерв.'));
-    else if(info.reason==='blocked')box.append(el('p','fh-route-warning','Проверьте доступ к текущему профилю.'));
     const meta=el('div','fh-route-meta');
     meta.append(guide,el('span','','При переходе резерв получит контекст чата.'));
-    if(info.skipped?.length)box.append(el('p','fh-route-warning','Недоступны: '+info.skipped.map(n=>'#'+n).join(', ')));
-    box.append(mode,description,meta,bar);
-  },'fh-routing');
+    box.append(top,fixed,queue,list,notice,mode,description,meta,bar);
+
+    // State events can change the active account during a cache read. Never
+    // let that older response rewind the route or replace the draft/version.
+    let busy=false,closed=false;
+    const liveState=()=>view.state?.id===sid?view.state.fh_auto:null;
+    let last=JSON.stringify(liveState());
+    function apply(next){
+      if((next.version??null)!==(info.version??null)||(next.mode==='auto')!==active)conflict=true;
+      if(!conflict)state={...state,...next};
+      draw();
+    }
+    function changed(){
+      if(sid!==view.session)return stop();
+      const live=liveState(),stamp=JSON.stringify(live);
+      if(!live||last===stamp)return;
+      last=stamp;apply(live);
+    }
+    async function refresh(){
+      if(closed||!box.open||sid!==view.session)return stop();
+      if(busy||document.hidden)return;
+      const before=last;
+      busy=true;
+      try{
+        const next=await api(url,{action:'get'});
+        if(closed||!box.open||sid!==view.session||!Array.isArray(next.rows))return;
+        const fresh=new Map(next.rows.map(p=>[p.n,p]));
+        for(const r of order){r.data=fresh.get(r.n);fresh.delete(r.n);}
+        for(const p of fresh.values())order.push(draft(p));
+        if(before===last)apply(next);else draw();
+        if(!conflict&&sort!=='manual'&&!list.contains(document.activeElement)&&!list.matches(':hover'))reorder(sort);
+      }catch{ /* Keep the last readings and edits until the next cache read. */ }
+      finally{busy=false;}
+    }
+    const timer=setInterval(refresh,10000);
+    stop=()=>{
+      closed=true;clearInterval(timer);clearTimeout(checkClock);
+      window.removeEventListener('freehand-state',changed);
+    };
+    window.addEventListener('freehand-state',changed);
+  },'fh-routing').finally(()=>stop?.());
   if(!choice||sid!==view.session)return;
   const saved=await api(url,{action:'save',...choice,version:info.version});
   if(sid!==view.session)return;

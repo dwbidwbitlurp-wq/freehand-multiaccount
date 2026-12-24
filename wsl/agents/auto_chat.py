@@ -1,6 +1,7 @@
 """One opt-in routing decision per shared chat. No account or task is migrated."""
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -28,6 +29,9 @@ BAD = {
     "deactivated",
     "subscription_expired",
 }
+# Only retry a failing meter after the existing provider backoff. An
+# identity mismatch or a disabled account is not a fallback credential.
+TEMP_METER = {"signed_out", "throttled", "denied"}
 QUOTA = {
     "subscription_sharing_usage_limit_exceeded",
     "usage_limit_reached",
@@ -244,7 +248,7 @@ def next_reserve(st, old):
         candidate = profile(n)
         if not pickable(candidate, entry):
             continue
-        if mode == "manual" and candidate["left"] is not None:
+        if mode == "manual":
             return n
         pool.append(candidate)
     return min(pool, key=lambda p: priority(p, mode, now))["n"] if pool else None
@@ -262,8 +266,14 @@ def pickable(p, entry, *, entering=True):
     )
 
 
+def primary_slot(st):
+    # While paused there is no active account. Do not silently add the slot
+    # of a different window when that window edits the waiting queue.
+    return st.get("current") or (st.get("order") or [{}])[0].get("n") or slot()
+
+
 def inspect_state(st):
-    return {
+    public = {
         k: st.get(k)
         for k in (
             "mode",
@@ -274,14 +284,34 @@ def inspect_state(st):
             "interval",
             "priority",
             "next_check",
+            "manual_until",
             "skipped",
+            "trial",
         )
     }
+    if st.get("mode") == "auto" and st.get("order"):
+        public["primary"] = primary_slot(st)
+    return public
 
 
 def options(chat, cfg, body):
     if not shared(chat) or not isinstance(body, dict):
         raise ValueError("Нужен общий чат.")
+    if body.get("action") == "check_now":
+        if not supported(cfg):
+            raise ValueError("Проверьте подключение.")
+        # Shared lock, not a per-window cooldown. Check the displayed round
+        # as well as the version so a stale click cannot force a new pass.
+        with edit(chat) as st:
+            now = time.time()
+            if not waiting(st) or st.get("version") != body.get("version"):
+                raise ValueError("Очередь уже изменилась. Обновите окно «Авто».")
+            if st.get("manual_until", 0) > now:
+                raise ValueError("Проверить вручную можно раз в минуту.")
+            if st["next_check"] <= now or st["next_check"] != body.get("next_check"):
+                raise ValueError("Проверка уже запущена или завершилась.")
+            st.update(next_check=now, manual_at=now, manual_until=now + 60)
+        schedule_scan(chat, st)
     if body.get("action") == "save":
         mode = body.get("mode")
         if mode not in ("auto", "off"):
@@ -319,7 +349,7 @@ def options(chat, cfg, body):
                 if (
                     not p
                     or p["key"] != item.get("key")
-                    or p["blocked"]
+                    or (p["blocked"] and p["status"] not in TEMP_METER)
                     or p["key"] in seen
                 ):
                     raise ValueError(
@@ -334,7 +364,8 @@ def options(chat, cfg, body):
                 raise ValueError(
                     "Настройки уже изменились в другом окне. Откройте их ещё раз."
                 )
-            previous = st.get("current") or slot()
+            manual_until = st.get("manual_until", 0)
+            previous = primary_slot(st)
             if mode == "auto" and "primary" in body:
                 # Threshold-driven changes do not change the edit version. Check
                 # the active account too, under the same lock as step().
@@ -345,7 +376,7 @@ def options(chat, cfg, body):
                     raise ValueError(
                         "Основной профиль сменился. Снова откройте «Авто»."
                     )
-                if st.get("current") and not any(
+                if st.get("order") and not any(
                     old["n"] == previous and old["key"] == chosen[0]["key"]
                     for old in st["order"]
                 ):
@@ -364,8 +395,42 @@ def options(chat, cfg, body):
             )
             warm = st.get("warm") if keep_warm else None
             watched = st.get("warm_windows", []) if keep_warm else []
-            st.clear()
-            if chosen:
+            # Saving an order is not a reset. Preserve spent slots and holds
+            # while cycling, including the service deadline, across arrow edits.
+            if chosen and interval and "primary" in body and st.get("interval"):
+                kept = {
+                    i["n"]
+                    for i in chosen
+                    if any(
+                        old["n"] == i["n"] and old["key"] == i["key"]
+                        for old in st["order"]
+                    )
+                }
+                st.update(
+                    order=chosen,
+                    priority=ordering,
+                    interval=interval,
+                    warm=warm,
+                    warm_windows=watched,
+                    version=uuid.uuid4().hex,
+                )
+                for name in ("spent", "skipped", "trial"):
+                    if name in st:
+                        st[name] = [n for n in st[name] if n in kept]
+                for name in ("holds", "reset_priority"):
+                    if name in st:
+                        st[name] = {k: v for k, v in st[name].items() if int(k) in kept}
+                if waiting(st):
+                    # Newly authorized profiles may be checked now. Existing
+                    # holds still have their original per-account not-before.
+                    if len(kept) != len(chosen):
+                        st["next_check"] = time.time()
+                    else:
+                        st["next_check"] = min(
+                            st["next_check"], time.time() + 60 * interval
+                        )
+            elif chosen:
+                st.clear()
                 st.update(
                     mode=mode,
                     interval=interval,
@@ -380,28 +445,49 @@ def options(chat, cfg, body):
                     spent=[],
                 )
             else:
+                st.clear()
                 st.update(mode="off", version=uuid.uuid4().hex)
+            if manual_until > time.time():
+                st["manual_until"] = manual_until
         if mode == "auto":
             step(chat)
     st = load(chat)
-    res = dict(inspect_state(st), local=slot(), supported=supported(cfg))
+    res = dict(
+        inspect_state(st),
+        local=slot(),
+        supported=supported(cfg),
+    )
     if body.get("action") == "get":
         available = {n: p for n in slots() if (p := profile(n))}
         selected = {i["n"]: i for i in st.get("order", [])}
         out = []
         seen_keys = set()
         for n in dict.fromkeys([*selected, slot(), *available]):
-            if n not in available:
-                continue
             item = selected.get(n, {})
-            p = available[n]
-            if p["key"] in seen_keys:
+            p = available.get(n)
+            if not p:
+                if not item:
+                    continue
+                p = dict(
+                    n=n,
+                    key="",
+                    left=None,
+                    signal=False,
+                    blocked=True,
+                    status="signed_out",
+                )
+            elif item and item["key"] != p["key"]:
+                p = dict(p, blocked=True, status="mismatch")
+            elif p["key"] in seen_keys:
                 p = dict(p, blocked=True, status="duplicate")
-            elif not p["blocked"]:
+            else:
                 seen_keys.add(p["key"])
             out.append(
                 dict(
                     p,
+                    available=bool(p["key"])
+                    and (not p["blocked"] or p["status"] in TEMP_METER),
+                    needs_login=not login_ready(n, st.get("holds", {}).get(str(n), {})),
                     reserve_low=bool(reserve_windows(p)),
                     waiting_for=sorted(reserve_windows(p)),
                     selected=item.get("key") == p["key"],
@@ -410,6 +496,16 @@ def options(chat, cfg, body):
                 )
             )
         res["rows"] = out
+        res["retryable"] = [
+            p["n"]
+            for p in out
+            if st.get("interval")
+            and p["selected"]
+            and p["unknown"]
+            and not p["blocked"]
+            and p["left"] is None
+            and (p["spent"] or waiting(st))
+        ]
     return res
 
 
@@ -427,7 +523,9 @@ def official_reset(exc):
     return None
 
 
-def step(chat, failed=None, version=None, failure="quota", deadline=None):
+def step(
+    chat, failed=None, version=None, failure="quota", deadline=None, generation=None
+):
     """Advance exactly once, including when several workers exhaust the same slot."""
     with edit(chat) as st:
         if st.get("mode") != "auto":
@@ -435,6 +533,8 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
         order, old = st["order"], st["current"]
         if failed is not None and (failed != old or version != st["version"]):
             return st
+        if generation is not None and generation != st.get("generation", 0):
+            return st  # a late response from a previous cycle
         if old is None:
             return st
         entry = next(i for i in order if i["n"] == old)
@@ -478,7 +578,9 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
         spent = st["spent"]
         upcoming = next_reserve(st, old)
         if reason:
-            if reason in ("unavailable", "login"):
+            if old in st.get("trial", []):
+                st["trial"] = [n for n in st["trial"] if n != old]
+            if reason in ("unavailable", "login", "temporary"):
                 st["skipped"] = list(dict.fromkeys([*st.get("skipped", []), old]))
             if st.get("interval"):
                 hold = {
@@ -487,6 +589,7 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
                 }
                 if reason == "login":
                     hold["denied"] = True
+                    hold["auth_stamp"] = auth_stamp(old)
                 if reason == "signal":
                     hold["windows"] = watched
                 if reason == "quota" and deadline:
@@ -510,6 +613,7 @@ def step(chat, failed=None, version=None, failure="quota", deadline=None):
                             st["reset_priority"][str(entry["n"])] = max(
                                 deadline, st["reset_priority"].get(str(entry["n"]), 0)
                             )
+                    st.pop("trial", None)
                     st["waiting_since"] = time.time()
                     st["next_check"] = st["waiting_since"] + st["interval"] * 60
                     reason = "waiting"
@@ -544,7 +648,10 @@ def refresh(n, key):
             return
         row = api["read_cached_limits"](folder)
         now = time.time()
-        if row.get("state") in BAD and not api["auto_due"](row, now):
+        if (
+            row.get("state") in BAD
+            or (row.get("state") == "error" and (row.get("failures") or 0) >= 2)
+        ) and not api["auto_due"](row, now):
             return
         stamp.seek(0)
         last = max(
@@ -557,7 +664,7 @@ def refresh(n, key):
         stamp.truncate()
         stamp.write(str(now))
         stamp.flush()
-        if row.get("state") not in ("pending", "ok", "error", "throttled"):
+        if row.get("state") not in {"pending", "ok", "error", *TEMP_METER}:
             return
         api["fetch_codex_limits"](
             folder,
@@ -599,8 +706,8 @@ def _ready_after_reset(p, entry, st):
     old = st.get("holds", {}).get(str(entry["n"]), {})
     if any(p.get(w) is None for w in old.get("windows", [])):
         return False
-    if old.get("denied"):
-        return False  # invalid credentials need explicit re-selection
+    if not login_ready(entry["n"], old):
+        return False
     if old.get("until"):
         return p["checked"] >= old["until"]
     if old.get("quota"):
@@ -611,6 +718,77 @@ def _ready_after_reset(p, entry, st):
                 return True
         return False
     return True
+
+
+def auth_stamp(n):
+    try:
+        return (slot_home(n) / "auth.json").stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def login_ready(n, hold):
+    if not hold.get("denied"):
+        return True
+    stamp = auth_stamp(n)
+    return bool(
+        stamp
+        and stamp != hold.get("auth_stamp")
+        and stamp / 1e9 >= hold.get("since", 0)
+    )
+
+
+def _check_entry(chat, snapshot, entry):
+    """One cached/meter read, never a provider inference. Isolate broken slots."""
+    n = entry["n"]
+    try:
+        if not _unchanged(snapshot, load(chat)):
+            return None
+        p = profile(n)
+        hold = snapshot.get("holds", {}).get(str(n), {})
+        if not p or p["key"] != entry["key"] or not login_ready(n, hold):
+            return None
+        if p["status"] == "mismatch" or (
+            p["blocked"] and p["status"] not in TEMP_METER
+        ):
+            return None
+        if p["linked"]:
+            with profile_lease(n):
+                refresh(n, entry["key"])
+            p = profile(n)
+            if not p or p["key"] != entry["key"] or p["blocked"]:
+                return None
+            if _ready_after_reset(p, entry, snapshot):
+                return p
+            if p["left"] is not None or p["status"] == "error":
+                return None
+        # No meter. A missing reset date does not mean permanent exhaustion.
+        # Only a real pending turn can try this account after a full interval.
+        manual = snapshot.get("manual_at") == snapshot["next_check"]
+        due = hold.get("until") or (
+            0 if manual else hold.get("since", 0) + snapshot["interval"] * 60
+        )
+        if (
+            entry.get("unknown")
+            and not p["blocked"]
+            and not hold.get("windows")
+            and not hold.get("quota")
+            and time.time() >= due
+        ):
+            return p
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ModelError,
+        auth.AuthError,
+        subprocess.SubprocessError,
+    ):
+        pass
+    return None
 
 
 def _scan(chat, snapshot):
@@ -626,46 +804,29 @@ def _scan(chat, snapshot):
         allowed = slots()
         ready = []
         checked = {}
-        for e in snapshot["order"]:
-            if not _unchanged(snapshot, load(chat)):
-                return
-            n = e["n"]
-            if n not in allowed:
-                continue
-            try:
-                p = profile(n)
-                if not p or p["key"] != e["key"] or p["status"] == "mismatch":
-                    continue
-                if not p["linked"]:
-                    # No meter: only a service-supplied reset time can rearm a
-                    # spent account. There is no synthetic 'ping' model request.
-                    until = snapshot.get("holds", {}).get(str(n), {}).get("until")
-                    if e.get("unknown") and until and time.time() >= until:
-                        ready.append(n)
-                    continue
-                if p["blocked"] and p["status"] != "throttled":
-                    continue
-                with profile_lease(n):
-                    refresh(n, e["key"])
-                p = profile(n)
-                if _ready_after_reset(p, e, snapshot):
-                    checked[n] = p
-                    ready.append(n)
-            except (
-                OSError,
-                ValueError,
-                TypeError,
-                KeyError,
-                AttributeError,
-                RuntimeError,
-                ModelError,
-                auth.AuthError,
-                subprocess.SubprocessError,
-            ):
-                continue  # isolate a malformed cache, expired login or failed CLI
+        entries = [e for e in snapshot["order"] if e["n"] in allowed]
+
+        # Only two meter I/O jobs at most. Preserve selection order regardless
+        # of when the checks finish. Small queues need no extra threads.
+        def check(e):
+            return _check_entry(chat, snapshot, e)
+
+        if len(entries) > 2:
+            with ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="fh-meters"
+            ) as pool:
+                results = list(pool.map(check, entries))
+        else:
+            results = list(map(check, entries))
+        for p in results:
+            if p:
+                if p["signal"]:
+                    checked[p["n"]] = p
+                ready.append(p["n"])
         with edit(chat) as st:
             if not _unchanged(snapshot, st):
                 return
+            st.pop("manual_at", None)
             if not ready:
                 st["next_check"] = time.time() + 60 * st["interval"]
                 return
@@ -675,10 +836,10 @@ def _scan(chat, snapshot):
             now = time.time()
 
             def renewed(n):
-                if n not in checked:
-                    return (1,)
                 if ordering == "manual":
                     return (0,)
+                if n not in checked:
+                    return (1,)
                 due = st.get("reset_priority", {}).get(str(n), float("inf"))
                 return (0, due, priority(checked[n], ordering, now))
 
@@ -687,7 +848,10 @@ def _scan(chat, snapshot):
             st.pop("reset_priority", None)
             st.update(
                 current=next_slot,
-                reason="reset",
+                reason="reset" if next_slot in checked else "unmetered",
+                generation=st.get("generation", 0) + 1,
+                skipped=[n for n in st.get("skipped", []) if n not in ready],
+                trial=[n for n in ready if n not in checked],
                 warm=None,
                 spent=[e["n"] for e in st["order"] if e["n"] not in ready],
                 holds={
@@ -696,6 +860,15 @@ def _scan(chat, snapshot):
             )
             st.pop("waiting_since", None)
             st.pop("next_check", None)
+
+
+def _launch(key, name, run):
+    try:
+        threading.Thread(target=run, daemon=True, name=name).start()
+    except RuntimeError:
+        # A temporary lack of resources must not leave the chat permanently busy.
+        with _lock:
+            _pending.discard(key)
 
 
 def schedule_scan(chat, st):
@@ -717,16 +890,20 @@ def schedule_scan(chat, st):
             with _lock:
                 _pending.discard(chat)
 
-    threading.Thread(target=run, daemon=True, name="fh-reset").start()
+    _launch(chat, "fh-reset", run)
 
 
 def wait_for_reset(agent, chat, st):
-    while waiting(st):
+    agent._fh_waiting = True
+    try:
+        while waiting(st):
+            agent._check_cancel()
+            schedule_scan(chat, st)
+            agent._sleep(1.0)  # cancel() wakes this immediately, even with no browser
+            st = load(chat)
         agent._check_cancel()
-        schedule_scan(chat, st)
-        agent._sleep(1.0)  # cancel() wakes this immediately, even with no browser
-        st = load(chat)
-    agent._check_cancel()
+    finally:
+        agent._fh_waiting = False
     if st.get("mode") != "auto" or not st.get("current"):
         raise ModelError(0, "Ожидание сброса остановлено. Запрос не отправлен.")
 
@@ -756,7 +933,12 @@ def _refresh_reserves(chat, snapshot):
             if n in (live["current"], live.get("warm")):
                 continue
             p = profile(n)
-            if not p or p["key"] != e["key"] or p["blocked"] or not p["linked"]:
+            if (
+                not p
+                or p["key"] != e["key"]
+                or not p["linked"]
+                or (p["blocked"] and p["status"] not in TEMP_METER)
+            ):
                 continue
             with profile_lease(n):
                 refresh(n, e["key"])
@@ -776,6 +958,7 @@ def _refresh_reserves(chat, snapshot):
                 ):
                     continue
                 st["spent"] = [v for v in st["spent"] if v != n]
+                st["skipped"] = [v for v in st.get("skipped", []) if v != n]
                 st["holds"] = {
                     k: v for k, v in st.get("holds", {}).items() if k != str(n)
                 }
@@ -815,7 +998,7 @@ def _schedule_reserves(chat, st):
             with _lock:
                 _pending.discard(key)
 
-    threading.Thread(target=run, daemon=True, name="fh-reserve").start()
+    _launch(key, "fh-reserve", run)
 
 
 def pulse(chat):
@@ -860,7 +1043,7 @@ def pulse(chat):
                     with _lock:
                         _pending.discard(n)
 
-            threading.Thread(target=run, daemon=True, name="fh-usage").start()
+            _launch(n, "fh-usage", run)
     except (OSError, ValueError, KeyError, AttributeError):
         return
 
@@ -999,6 +1182,30 @@ def blocks_retry(kind, data):
     )
 
 
+def _stamp(agent):
+    try:
+        stat = (agent.h / "transcript.json").stat()
+        return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+    except (OSError, AttributeError):
+        return None
+
+
+def _temporary(exc):
+    # Freehand has exhausted its own retries. A connection failure before
+    # any output is not evidence that the slot has exhausted its quota.
+    return exc.status in (408, 502, 503, 504) or (
+        exc.status == 0
+        and exc.body.startswith(
+            (
+                "the service did not answer in time",
+                "the connection failed",
+                "could not reach the service:",
+                "no answer",
+            )
+        )
+    )
+
+
 def attach(agent, chat):
     """Keep the original live agent, tools, stream and transcript. Switch only between calls."""
     if not shared(chat) or getattr(agent, "_fh_routed", False):
@@ -1062,8 +1269,13 @@ def attach(agent, chat):
         resume = False
         problem = None
         version = None
+        generation = 0
+        guard = None
         try:
             while True:
+                if guard is not None:
+                    guard.close()
+                    guard = None
                 agent._check_cancel()
                 try:
                     st = load(chat)
@@ -1079,15 +1291,22 @@ def attach(agent, chat):
                         saved = True
                     problem = None
                     target = None
+                    draft.clear()
+                    before = _stamp(agent)
                     wait_for_reset(agent, chat, st)
-                    # Wait can be long. Do not ignore a deliberate concurrent edit.
-                    if agent.transcript_sha:
+                    # Do not read the full transcript on every failed round.
+                    if agent.transcript_sha and (
+                        before is None or before != _stamp(agent)
+                    ):
                         agent.load_transcript_if_edited(when="after quota reset")
                     resume = True
                     attempted.clear()
                     continue
                 active = st.get("mode") == "auto"
                 n = st.get("current") if active else home
+                if st.get("generation", 0) != generation:
+                    generation = st.get("generation", 0)
+                    attempted.clear()
                 if (
                     not n
                     or n in attempted
@@ -1100,6 +1319,21 @@ def attach(agent, chat):
                         "Очередь «Авто» исчерпана. Проверьте лимиты и выберите профили заново.",
                     )
                 version = st.get("version")
+                if active and n in st.get("trial", []):
+                    # A single real pending call checks a meterless slot per
+                    # chat; peers do not all upload their context on a denial.
+                    guard = (chat / ".state/fh-trial.lock").open("a")
+                    try:
+                        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        agent._sleep(0.5)
+                        continue
+                    fresh = load(chat)
+                    if any(
+                        fresh.get(k) != st.get(k)
+                        for k in ("current", "generation", "version", "trial")
+                    ):
+                        continue
                 attempted.add(n)
                 target = None
                 if active:
@@ -1144,7 +1378,17 @@ def attach(agent, chat):
                         return native()
                     # Respect the profile cleanup lock for the entire call, not just token lookup.
                     with profile_lease(n):
-                        return attempt_with_note(resume)
+                        reply = attempt_with_note(resume)
+                    if guard is not None:
+                        with edit(chat) as cur:
+                            if (
+                                cur.get("version") == version
+                                and cur.get("generation") == generation
+                            ):
+                                cur["trial"] = [
+                                    v for v in cur.get("trial", []) if v != n
+                                ]
+                    return reply
                 except (auth.NeedLogin, ModelError) as exc:
                     if st.get("mode") != "auto" or getattr(agent, "_compacting", False):
                         raise
@@ -1152,6 +1396,8 @@ def attach(agent, chat):
                         failure = "login"
                     elif exc.status in (200, 429) and exc.code in QUOTA:
                         failure = "quota"
+                    elif st.get("interval") and not draft and _temporary(exc):
+                        failure = "temporary"
                     else:
                         raise
                     agent._check_cancel()
@@ -1164,6 +1410,7 @@ def attach(agent, chat):
                                 chat,
                                 failed=n,
                                 version=version,
+                                generation=generation,
                                 deadline=official_reset(exc),
                             )
                         raise
@@ -1181,6 +1428,7 @@ def attach(agent, chat):
                         chat,
                         failed=n,
                         version=version,
+                        generation=generation,
                         failure=failure,
                         deadline=official_reset(exc) if failure == "quota" else None,
                     )
@@ -1190,10 +1438,15 @@ def attach(agent, chat):
                         # Drop the old exception (including HTTP stack) before a long wait.
                         problem = None
                         continue
-                    if not new.get("current") or new["current"] in attempted:
+                    if not new.get("current") or (
+                        new["current"] in attempted
+                        and generation == new.get("generation", 0)
+                    ):
                         raise
                     problem = exc
         finally:
+            if guard is not None:
+                guard.close()
             target = None
             draft.clear()
 
