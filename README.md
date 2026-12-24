@@ -133,7 +133,9 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 ### Per-chat Auto routing
 
-Open a shared web chat, select **Авто** next to the model, check the profiles you want, order them with ↑ ↓ and press **Включить авто**. This is off by default and requires direct ChatGPT sign-in via OpenAI Responses. Each chat has its own queue. Different chats can use the same profile concurrently. Studio and terminal Quick Start are unchanged.
+Open a shared web chat, select **Авто** next to the model, check the reserve profiles, order them with ↑ ↓ and press **Включить авто**. This is off by default and requires direct ChatGPT sign-in via OpenAI Responses. Each chat has its own queue. Different chats can use the same profile concurrently. Studio and terminal Quick Start are unchanged.
+
+The primary profile is separate. Checkboxes and arrows only change reserves. Selected profiles without readings come last when saved. When the window and request differ, **Окно #4 · API #3** means the current request uses profile 3’s credentials; **Далее #3** indicates the next planned profile. Window 3 need not be open. Chrome storage is separate, but the selected account receives the shared conversation context.
 
 The **5 ч** and **Неделя** columns show separate remaining percentages. Eligible profiles default to highest five-hour balance first. Click a period to sort. Saved queues keep their order.
 

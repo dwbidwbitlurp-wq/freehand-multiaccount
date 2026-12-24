@@ -174,6 +174,10 @@ window.addEventListener('load',async()=>{
     if(q('#model').hasAttribute('data-studio-wire') || getComputedStyle(q('#model'),'::before').content!=='none')throw Error('dot on composer');
     const color=getComputedStyle(select('high'),'::before').backgroundColor;
     if(!color || color==='rgba(0, 0, 0, 0)')throw Error('live dot');
+    draw({...wire,api_slot:3});
+    if(q('#fh-auto').textContent!=='Окно #2 · API #3')throw Error('wrong live profile');
+    draw({...wire,live:false,api_slot:3});
+    if(q('#fh-auto').textContent.includes('API #3'))throw Error('last call shown as live');
     draw({...wire,reported:'medium'});
     if(select('high').dataset.studioWire||select('medium').dataset.studioWire!=='live'||
       !q('.studio-wire-info').textContent.includes('Ответ API: medium'))throw Error('response');
@@ -256,7 +260,7 @@ window.addEventListener('load',async()=>{
     q('#fh-auto').click();step=300;
   }else if(step===300 && q('dialog[open] .fh-route-line')){
     const getOrder=()=>[...document.querySelectorAll('.fh-route-line')].map(r=>r.dataset.slot).join(',');
-    if(getOrder()!=='3,4,1,2,6,5,7')throw Error('default order '+getOrder());
+    if(q('.fh-route-primary').dataset.slot!=='2'||getOrder()!=='3,4,1,6,5,7')throw Error('default order '+getOrder());
     const dlg=q('dialog.fh-routing'),guide=q('.fh-route-guide');
     if(!guide||guide.open||!q('.fh-route-close')||!q('.fh-route-actions .ink').disabled)throw Error('default UI');
     for (const width of [320,390,490]) {
@@ -271,16 +275,20 @@ window.addEventListener('load',async()=>{
     if(third.querySelector('[data-limit="five_hour"]').textContent!=='100%' || third.querySelector('[data-limit="week"]').textContent!=='14%')throw Error('wrong windows');
     if(q('.fh-order').scrollWidth>q('.fh-order').clientWidth+1)throw Error('overflow');
     q('.fh-sort[data-key="week"]').click();
-    if(getOrder()!=='4,3,1,2,5,6,7')throw Error('week order '+getOrder());
-    const a=q('.fh-route-line[data-slot="1"] input'),b=q('.fh-route-line[data-slot="2"] input');
-    if(a.checked||b.checked)throw Error('not opt-in');a.click();b.click();
-    q('.fh-route-line[data-slot="2"] button').click();
-    if(getOrder()!=='4,3,2,1,5,6,7'||q('.fh-sequence').textContent!=='#2 → #1')throw Error('manual order');
+    if(getOrder()!=='4,3,1,5,6,7')throw Error('week order '+getOrder());
+    if(q('.fh-route-line[data-slot="2"]'))throw Error('primary in reserve list');
+    const b=q('.fh-route-line[data-slot="1"] input');
+    if(b.checked||!q('.fh-route-line[data-slot="7"] input').disabled)throw Error('not opt-in');
+    b.click();q('.fh-route-line[data-slot="3"] input').click();q('.fh-route-line[data-slot="4"] input').click();
+    q('.fh-route-line[data-slot="3"] button').click();
+    if(getOrder()!=='3,4,1,5,6,7'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
+    q('.fh-route-line[data-slot="4"] input').click();
+    if(q('.fh-sequence').textContent!=='#3 → #1')throw Error('unknown last');
     q('.fh-route-actions .ink').click();step++;
   }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
     q('#fh-auto').click();step++;
   }else if(step===302 && q('dialog[open] .fh-route-line')){
-    if(q('.fh-route-line').dataset.slot!=='2'||!q('.fh-route-line input').checked)throw Error('auto not saved');
+    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #1')throw Error('auto not saved');
     q('.fh-route-close').click();step=304;
   }else if(step===304 && !q('dialog[open]')){
     if(!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');
