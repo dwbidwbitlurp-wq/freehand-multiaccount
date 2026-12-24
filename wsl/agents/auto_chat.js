@@ -36,7 +36,8 @@ function fhRenderAuto(){
   b.dataset.mode=active?'auto':'';
   const when=fhQuotaDate(r.next_check);
   const label=active?(current?`#${current}${r.warm?' → #'+r.warm:''}`:when?'ждём '+when:'пауза'):'Авто';
-  const detail=split?`Окно #${local} · ${live?'API':'Далее'} #${live||current}`:label;
+  const pause=r.service_pause;
+  const detail=active&&pause&&!live?(pause.until*1000>Date.now()?'повтор '+fhQuotaDate(pause.until):`повтор #${pause.slot}`):split?`Окно #${local} · ${live?'API':'Далее'} #${live||current}`:label;
   const content=(active?'Авто · ':'')+detail;
   if(b.textContent!==content){
     if(active)b.replaceChildren(el('span','fh-auto-glow','Авто'),document.createTextNode(' · '+detail));
@@ -270,8 +271,10 @@ const fhChooseRoute=guard(async ()=>{
       const original=info.rows.find(p=>p.n===mainSlot());
       const invalid=!available(main)||!original||
         (active&&(state.current||state.primary)&&(!original.selected||!main.data.selected));
+      const pause=state.service_pause;
       const message=conflict?'Настройки изменились в другом окне. Откройте «Авто» заново.':
         !state.supported?'Нужен вход в ChatGPT через Freehand.':invalid?'Проверьте вход в основной профиль.':
+        pause?(pause.until*1000>Date.now()?`Пауза сервиса${pause.status>=400?' · '+pause.status:''} · повтор через #${pause.slot} в ${fhQuotaDate(pause.until)}`:`Возобновляем через #${pause.slot}…`):
         state.next_check?'Ждём сброса · следующая проверка '+fhQuotaDate(state.next_check):
         active&&!state.current?'Очередь исчерпана. Выберите резерв.':'';
       notice.hidden=!message;text(notice,message);

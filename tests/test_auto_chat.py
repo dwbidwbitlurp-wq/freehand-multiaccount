@@ -516,6 +516,174 @@ def run(home):
             ),
         )
 
+    # Use real Agent.call_model with fake transport. Only the test clock advances.
+    from freehand.runtime.agent import Cancelled
+
+    def pause_case(i, status, delays, interval=5):
+        c = make(i)
+        loop(c, interval, (3, 4))
+        a = fake_agent(c, i + 1)
+        a.cfg["stream_max_retries"] = 0
+        a.save_transcript()
+        moment = [time.time()]
+        start = moment[0]
+        sent = []
+        pauses = []
+
+        def dispatch(token, kind):
+            assert token == "demo_3" and a.items[-1]["output"] == "finished once"
+            assert not any(ac.RESUME_NOTE in str(item) for item in a.items)
+            sent.append(round(moment[0] - start))
+            if len(sent) <= len(delays):
+                raise HTTPStatusError(
+                    status,
+                    '{"error":{"message":"temporary failure"}}',
+                    delays[len(sent) - 1],
+                )
+            return {"model": "test"}
+
+        def fast_forward(seconds):
+            assert a._fh_waiting and seconds <= 1
+            st = ac.load(c)
+            pause = st["service_pause"]
+            assert pause["status"] == status and pause["slot"] == 3 and not st["spent"]
+            assert ac.inspect_state(st)["service_pause"] == pause
+            assert ac.step(c)["current"] == 3
+            assert (a.state_dir / "fh-handoff.json").exists()
+            if moment[0] < pause["until"] - 0.1:
+                pauses.append(round(pause["until"] - moment[0]))
+                moment[0] = pause["until"] - 0.05
+            else:
+                moment[0] = pause["until"]
+
+        a._send_request = dispatch
+        a._sleep = fast_forward
+        with (
+            patch.object(time, "time", lambda: moment[0]),
+            patch.object(ac, "checkpoint", wraps=ac.checkpoint) as check,
+        ):
+            assert a.call_model()["model"] == "test"
+            assert check.call_count == 1
+        assert (
+            not a._fh_waiting
+            and "service_pause" not in ac.load(c)
+            and a._send_request is dispatch
+        )
+        return pauses, sent
+
+    assert pause_case(180, 403, [None, 0], 10) == ([300, 300], [0, 300, 600])
+    assert pause_case(182, 403, [720]) == ([720], [0, 720])
+    assert pause_case(184, 429, [None], 10) == ([600], [0, 600])
+    assert pause_case(186, 429, [900]) == ([900], [0, 900])
+    assert pause_case(188, 503, [765]) == ([765], [0, 765])
+    assert pause_case(190, 500, [None]) == ([300], [0, 300])
+    print(
+        "PASS same identity, repeat temporary 403 at 300 and 600 s, 429/500/503 backoff, Retry-After, one checkpoint"
+    )
+
+    for i, denial in enumerate(
+        (
+            "access_denied",
+            "account_deactivated",
+            "content_policy_violation",
+            "partial",
+            "tool",
+            "stop",
+            "off",
+        )
+    ):
+        c = make(200 + i * 2)
+        loop(c, 5, (3, 4))
+        runner = fake_agent(c, 201 + i * 2)
+        seen_tokens = []
+
+        def refused(token, kind):
+            seen_tokens.append(token)
+            if denial == "partial":
+                runner._on_stream(
+                    "response.output_text.delta", {"delta": "partial reply"}
+                )
+            if denial == "tool":
+                runner._on_stream(
+                    "response.function_call_arguments.delta", {"delta": "unfinished"}
+                )
+            raise HTTPStatusError(403, json.dumps({"error": {"code": denial}}))
+
+        def interrupt(t):
+            assert denial in ("stop", "off") and runner._fh_waiting
+            if denial == "stop":
+                runner.cancel()
+            else:
+                setup(c, (), mode="off")
+
+        runner._send_request = refused
+        runner._sleep = interrupt
+        try:
+            runner.call_model()
+        except Cancelled:
+            assert denial == "stop"
+        except ModelError:
+            assert denial != "stop"
+        else:
+            raise AssertionError("unsafe replay")
+        assert seen_tokens == ["demo_3"] and not getattr(runner, "_fh_waiting", False)
+        if denial != "stop":
+            assert "service_pause" not in ac.load(c)
+    print(
+        "PASS no retry on hard denial, partial text or tool, Stop/Auto-off cancel service wait"
+    )
+
+    # No extra wake-ups on either side of the deadline: one real request
+    # can enter the transport, while all peers wait behind the trial lock.
+    concurrent = make(240)
+    loop(concurrent, 10, (3, 4))
+    start = time.time()
+    clock = [start]
+    assert ac._pause_service(
+        concurrent, ac.load(concurrent), ModelError(403, "temporary"), 0
+    )
+    clock[0] = ac.load(concurrent)["service_pause"]["until"] - 1
+    peers = [fake_agent(concurrent, n) for n in (241, 242, 243)]
+    ready = threading.Barrier(4, timeout=5)
+    probing, release = threading.Event(), threading.Event()
+    calls_seen = []
+
+    def peer_wait(peer, t):
+        if not hasattr(peer, "saw_wait"):
+            peer.saw_wait = True
+            ready.wait()
+        time.sleep(0.01)
+
+    def after_pause(token, kind):
+        assert token == "demo_3"
+        calls_seen.append(token)
+        probing.set()
+        assert release.wait(5)
+        return {"model": "test"}
+
+    for peer in peers:
+        peer._sleep = lambda t, peer=peer: peer_wait(peer, t)
+        peer._send_request = after_pause
+    with patch.object(time, "time", lambda: clock[0]), ThreadPoolExecutor(3) as pool:
+        workers = [pool.submit(peer.call_model) for peer in peers]
+        try:
+            ready.wait()
+            assert not calls_seen
+            clock[0] += 1
+            assert probing.wait(4)
+            time.sleep(0.12)
+            assert calls_seen == ["demo_3"]
+            release.set()
+            assert all(job.result(timeout=4)["model"] == "test" for job in workers)
+            assert len(calls_seen) == 3 and "service_pause" not in ac.load(concurrent)
+        finally:
+            release.set()
+            for peer in peers:
+                peer.cancel()
+    print(
+        "PASS three agents sleeping, one shared recovery request, every pending job completed once"
+    )
+
     # Both meters refresh between scans. The five-hour reset must not win
     # merely because it was listed before the earlier weekly reset.
     soon = make(32)
