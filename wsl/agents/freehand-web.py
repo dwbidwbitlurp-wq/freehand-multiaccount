@@ -51,6 +51,18 @@ def web(pending, common):
                 return transfer.handle(handler.hub.controller(parts[2]), data, guarded)
             except (OSError, ValueError, control.ControlError, SessionBusy) as exc:
                 raise server.ApiError(409, str(exc)) from None
+        if len(parts) == 4 and parts[:2] == ['api', 'sessions'] and parts[3] == 'fh-helper-model':
+            from helper_choice import picker
+            try:
+                return picker(handler.hub.controller(parts[2]), data)
+            except (OSError, ValueError) as exc:
+                raise server.ApiError(409, str(exc)) from None
+        if common and len(parts)==4 and parts[:2]==['api','sessions'] and parts[3]=='fh-auto':
+            c=handler.hub.controller(parts[2])
+            try:
+                return auto_chat.options(c.dir,c.agent.cfg.copy(),data)
+            except (OSError,ValueError,KeyError,TypeError) as exc:
+                raise server.ApiError(409,str(exc) if type(exc) is ValueError else 'Не удалось прочитать очередь чата.') from None
         if parts == ["api", "fh-agents"]:
             try:
                 return agents(
@@ -105,6 +117,9 @@ def web(pending, common):
             try:
                 self.agent._fh_lease = lease
                 self.agent.sync()
+                self.fresh = self.fresh and not self.agent.items
+                if chat_choice.refresh(self, sending=True) and self.listeners:
+                    self.emit({"type": "fh_choice", "state": self.state()})
                 if self.journal_size != self._journal_size():
                     self.journal_size = self._journal_size()
                     self.elsewhere = False
@@ -140,6 +155,11 @@ def web(pending, common):
                     lease.close()
 
     if common:
+        import chat_choice
+
+        chat_choice.install(control.Controller)
+        import auto_chat
+        auto_chat.install(control.Controller)
         control.Controller.send = guarded
         control.Controller.work = protected
     server.Handler.post = post
@@ -153,6 +173,20 @@ def web(pending, common):
     files = server.STATIC
     app = files["/app.js"][0].decode()
     panels = files["/panels.js"][0].decode()
+    if common:
+        app = inject(app, '    case "flags":', '''    case "fh_choice":
+      if (!view.replaying && ev.state?.id === view.session) {
+        const quick = document.querySelector(".studio-fast");
+        const changed = ev.state.model !== view.state?.model ||
+          ev.state.reasoning_effort !== view.state?.reasoning_effort;
+        setState(ev.state);
+        if (changed && quick && quick.isConnected && typeof studioEffort === "function") {
+          closeMenus(); studioEffort();
+        }
+      }
+      break;
+    case "flags":''')
+        app = inject(app, "function setState(state) {", "function setState(state) {\n  if (state?.fh_choice_problem) notice(state.fh_choice_problem);")
     marker = '    ["Rename", () => renameSession(id, title)],'
     app = inject(app, marker, '    ["Субагенты", () => fhAgentsFrom(id)],\n' + marker)
     if common:
@@ -195,7 +229,11 @@ def web(pending, common):
     )
     marker = '  send.setAttribute("aria-label", stop ? (stopping ? "Stopping…" : "Stop") : "Send");'
     app = inject(app, marker, marker + "\n  fhDrawRecovery(send, typed);")
+    marker = 'async function send(mode = "steer") {'
+    app = inject(app, marker, marker + "\n  if (fhInterceptFollow()) return;")
     app += "\n" + (ROOT / "transfer.js").read_text()
+    if common:
+        app += "\n" + (ROOT / "auto_chat.js").read_text().replace('FH_ACTIVE_SLOT',str(slot()))
     app = inject(
         app, "function show(ev) {", "function show(ev) {\n  if (!view.replaying) fhPulseEvent(ev);"
     )

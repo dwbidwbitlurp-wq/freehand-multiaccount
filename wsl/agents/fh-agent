@@ -57,6 +57,8 @@ def directory(root, name):
 
 
 def status(d):
+    if any((d / f).is_symlink() for f in ('job.json', 'job.lock', 'activity.json', '.state', '.state/meta.json')):
+        raise ValueError('Перенаправленные данные помощника.')
     if not (d / "job.json").is_file():
         raise ValueError("Агент не найден в этом чате: " + d.name)
     with (d / "job.lock").open("rb") as f:
@@ -92,10 +94,46 @@ def owner_fd(background):
         return -1
 
 
-def launch(d, cmd, task, effort):
+def parent_config(chat):
+    home = Path(os.environ['FREEHAND_HOME'])
+    local = chat if chat.parent == home / 'sessions' else home / 'fh-session-settings' / chat.name
+    return read(local / 'config.json')
+
+
+def other_root(n):
+    # Only public jobs from this same shared chat, never another profile's config.
+    from shared import ROOT, SID, slots, slot_home
+
+    chat = Path(os.environ['FREEHAND_SESSION']).resolve()
+    if (chat.parent != ROOT or not SID.fullmatch(chat.name) or n not in slots()
+            or os.environ.get('FH_CHAT_MODE') == 'Agents'):
+        raise ValueError('Профиль недоступен для этого чата.')
+    path = slot_home(n) / 'fh-workers' / chat.name / 'agents'
+    if path.resolve() != path:
+        raise ValueError('Перенаправленный каталог помощников.')
+    return path
+
+
+def parent_turn(chat):
+    try:
+        turn = read(chat / '.state/fh-turn.json')
+        if turn.get('slot') == int(os.environ.get('FH_SLOT', '0')):
+            return turn.get('turn')
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def launch(d, cmd, task, effort, model):
     if not task.strip():
         raise ValueError("Задача не может быть пустой.")
     resume = cmd == "ask"
+    if not resume and model is None:
+        from helper_choice import preferred
+        parent = Path(os.environ['FREEHAND_SESSION'])
+        model = preferred(parent, parent_config(parent))
+    if model is not None and (not model.strip() or len(model) > 512 or not model.isprintable()):
+        raise ValueError('Укажите ID модели из каталога.')
     if not resume:
         d.parent.mkdir(exist_ok=True, parents=True)
         try:
@@ -113,7 +151,13 @@ def launch(d, cmd, task, effort):
             raise ValueError("Сохранённого контекста нет. Запустите агента под новым именем.")
         (d / "stop").unlink(missing_ok=True)
         job = dict(state=RUNNING, started=time.time(), title=" ".join(task.split())[:88])
+        if model:
+            job['requested_model'] = model
+        parent = Path(os.environ['FREEHAND_SESSION'])
+        if parent.parent == Path.home() / '.freehand-shared/sessions':
+            job['parent_turn'] = parent_turn(parent)
         write(d / "job.json", job)
+        (d / 'activity.json').unlink(missing_ok=True)
         fd = owner_fd(cmd == "start")
         try:
             py = (Path.home() / ".local/bin/freehand").resolve().with_name("python")
@@ -156,20 +200,36 @@ def launch(d, cmd, task, effort):
                 os.close(fd)
 
 
-def watch(agent, d, fd, journal):
+def watch(agent, d, fd, journal, parent, job):
     poll = select.poll()
     if fd >= 0:
         poll.register(fd, select.POLLIN)
+    check = 0
     while True:
+        if getattr(agent, '_fh_routed', False) and time.monotonic() >= check:
+            import auto_chat
+            auto_chat.pulse(parent)
+            check = time.monotonic() + 1
         if poll.poll(300) or (d / "stop").exists() or not d.is_dir():
             agent.cancel()
             return
-        # A browser Stop while the parent is doing other work ends background jobs too.
+        # Stop follows only the turn that created this job. A later turn in
+        # another slot writes to the same journal, but does not own this worker.
         if journal:
             for line in journal:
-                if '"kind": "interrupt"' in line and json.loads(line).get("kind") == "interrupt":
-                    agent.cancel()
-                    return
+                if '"interrupt"' not in line:
+                    continue
+                try:
+                    if json.loads(line).get('kind') != 'interrupt':
+                        continue
+                except ValueError:
+                    continue
+                if 'parent_turn' in job and (not job['parent_turn'] or parent_turn(parent) != job['parent_turn']):
+                    journal.close()
+                    journal = None
+                    break
+                agent.cancel()
+                return
 
 
 def activity(agent, d):
@@ -177,13 +237,16 @@ def activity(agent, d):
     # request bodies, raw commands, response streams or reasoning in the panel.
     live = {"step": "Подготовка", "events": []}
 
+    def persist():
+        try:
+            write(d / 'activity.json', live)
+        except OSError:
+            pass
+
     def step(label):
         live["step"] = label
         live["events"] = (live["events"] + [label])[-10:]
-        try:
-            write(d / "activity.json", live)
-        except OSError:
-            pass
+        persist()
 
     def observe(kind, data):
         if kind == "tool_start":
@@ -206,6 +269,8 @@ def activity(agent, d):
         )
         out = body.get("output_config")
         live.update(
+            reported_model=None,
+            api_slot=getattr(agent, '_fh_api_slot',None),
             model=body.get("model"),
             effort=effort
             or body.get("reasoning_effort")
@@ -215,6 +280,16 @@ def activity(agent, d):
         step(f"Запрос к модели · {agent.meta.get('turn', 0)}")
         return send(body, *args, **kw)
 
+    account = agent.account
+
+    def received(response):
+        result = account(response)
+        model = response.get('model')
+        live['reported_model'] = model if isinstance(model, str) and model else None
+        persist()
+        return result
+
+    agent.account = received
     agent.sending = sending
     agent.observer = observe
     step("Подготовка")
@@ -227,12 +302,8 @@ def worker(d, fd, resume, effort):
     from freehand.runtime.agent import Agent, Cancelled
 
     parent = Path(os.environ["FH_PARENT_CHAT"])
-    local = (
-        parent
-        if parent.parent.name == "sessions" and parent.parent.parent == Path(os.environ["FREEHAND_HOME"])
-        else Path(os.environ["FREEHAND_HOME"]) / "fh-session-settings" / parent.name
-    )
-    cfg = read((d if resume else local) / "config.json")
+    job = read(d / 'job.json')
+    cfg = read(d / 'config.json') if resume else parent_config(parent)
     cwd = Path(cfg["workdir"])
     os.chdir(cwd)
     if not resume:
@@ -240,10 +311,8 @@ def worker(d, fd, resume, effort):
         cfg["progress_updates"] = False
         if cfg.get("max_turns") is None:
             cfg.pop("max_turns", None)
-        if effort:
-            if effort not in session.model_efforts(cfg):
-                raise ValueError(f"{cfg['model']}: режим {effort} не поддерживается.")
-            cfg["reasoning_effort"] = effort
+        from helper_choice import select as select_model
+        select_model(cfg, job.get('requested_model'), effort,parent)
         (d / "prompt.md").write_bytes(session.PROMPT.read_bytes())
         write(d / "config.json", cfg)
     problem = session.credentials_problem(cfg)
@@ -255,13 +324,16 @@ def worker(d, fd, resume, effort):
     agent = Agent(d)
     agent.log_to_stderr = False
     agent.start()
+    if parent.parent == Path.home() / '.freehand-shared/sessions':
+        import auto_chat
+        auto_chat.attach(agent,parent)
     activity(agent, d)
     hooks.attach(agent, d, cwd)
     path = parent / "log/journal.jsonl"
     journal = path.open("r", encoding="utf-8", errors="replace") if path.is_file() else None
     if journal:
         journal.seek(0, 2)
-    threading.Thread(target=watch, args=(agent, d, fd, journal), daemon=True).start()
+    threading.Thread(target=watch, args=(agent, d, fd, journal, parent, job), daemon=True).start()
     try:
         state, answer = agent.submit(task, clear_cancel=False)
         return ("done" if state in ("replied", "done") else state), answer
@@ -294,7 +366,14 @@ def show(d, job, answer=False):
         info = {}
     elapsed = max(0, int(job.get("ended", time.time()) - job["started"]))
     meter = f"{info.get('input_tokens', 0)} in / {info.get('output_tokens', 0)} out" if info else ""
-    print(f"{d.name} [{job['state']}] {elapsed}s {meter} — {job['title']}", flush=True)
+    line = f"{d.name} [{job['state']}] {elapsed}s {meter} — {job['title']}"
+    try:
+        live = read(d / 'activity.json')
+        if live.get('model'):
+            line += f" · запрос: {live['model']} · ответ API: {live.get('reported_model') or 'не указан'}"
+    except (OSError, ValueError):
+        pass
+    print(line, flush=True)
     if answer and job.get("reply"):
         print(job["reply"], flush=True)
 
@@ -304,6 +383,7 @@ def main():
         description="Помощники текущего чата Freehand. Задача «-» читается из stdin."
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser('models', help='каталог текущего подключения и выбор для новых помощников')
     for key, desc in [
         ("run", "запустить и дождаться ответа"),
         ("start", "запустить параллельно"),
@@ -313,17 +393,51 @@ def main():
         p.add_argument("name")
         p.add_argument("task")
         if key != "ask":
+            p.add_argument('--model', help='ID из fh-agent models; только для этого помощника')
             p.add_argument("--effort", help="режим рассуждения, по умолчанию как в чате")
-    sub.add_parser("list", aliases=["status"], help="состояние и расход токенов в этом чате")
+    p = sub.add_parser("list", aliases=["status"], help="состояние и расход токенов в этом чате")
+    p.add_argument('--shared', action='store_true', help='показать задачи из всех профилей этого чата')
     p = sub.add_parser("wait", help="дождаться и показать ответы (без имён — все)")
     p.add_argument("names", nargs="*")
     p.add_argument("--timeout", type=int, help="секунд ожидания, не останавливает задачу")
-    sub.add_parser("result", help="показать последний ответ").add_argument("names", nargs="+")
+    p.add_argument('--slot', type=int, help='читать задачи этого чата из другого профиля')
+    p = sub.add_parser("result", help="показать последний ответ")
+    p.add_argument('names', nargs='+')
+    p.add_argument('--slot', type=int, help='читать результат из другого профиля')
     p = sub.add_parser("stop", help="остановить по имени или --all")
     p.add_argument("names", nargs="*")
     p.add_argument("--all", action="store_true")
     args = ap.parse_args()
     root = scope()
+    if args.cmd == 'models':
+        if sys.prefix != str((Path.home() / '.local/bin/freehand').resolve().parents[1]):
+            py = (Path.home() / '.local/bin/freehand').resolve().with_name('python')
+            if os.environ.get('FH_CATALOG_EXEC'):
+                raise ValueError('Не найдено окружение Freehand.')
+            os.execve(py, [str(py), str(Path(__file__).resolve()), 'models'], {**os.environ, 'FH_CATALOG_EXEC':'1'})
+        from helper_choice import preferred, catalog
+        from freehand import session
+        parent = Path(os.environ['FREEHAND_SESSION'])
+        cfg = parent_config(parent)
+        print('Новые помощники:', preferred(parent, cfg) or f"как в чате ({cfg['model']})")
+        for model in catalog(cfg,parent):
+            print(model, ' '.join(session.model_efforts(cfg, model)))
+        return 0
+    if getattr(args, 'shared', False):
+        from agents_panel import agents
+        chat = Path(os.environ['FREEHAND_SESSION']).resolve()
+        from shared import ROOT
+        if chat.parent != ROOT or os.environ.get('FH_CHAT_MODE') == 'Agents':
+            raise ValueError('Откройте общий чат.')
+        rows = agents(chat.name)['agents']
+        for a in rows:
+            tag = 'архив' if a['legacy'] else f"--slot {a['slot']}"
+            print(f"{tag} {a['name']} [{a['status']}] {a['model']} — {a['task']}")
+        if not rows:
+            print('В этом чате ещё нет агентов.')
+        return 0
+    if getattr(args, 'slot', None) is not None:
+        root = other_root(args.slot)
     if args.cmd in ("run", "start", "ask"):
         d = directory(root, args.name)
         launch(
@@ -331,6 +445,7 @@ def main():
             args.cmd,
             sys.stdin.read() if args.task == "-" else args.task,
             getattr(args, "effort", None),
+            getattr(args, "model", None),
         )
         if args.cmd == "start":
             show(d, status(d))

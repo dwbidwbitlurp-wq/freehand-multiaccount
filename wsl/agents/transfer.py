@@ -84,6 +84,7 @@ class Turn:
         self.n = slot()
         self.turn = uuid.uuid4().hex
         self.path = c.dir / ".state/fh-turn.json"
+        self.previous_end = record(c.dir, 'workbench.json').get('turn_id')
         self.target = None
         self.closed = False
         self.server = socket.socket(socket.AF_UNIX)
@@ -96,9 +97,13 @@ class Turn:
         threading.Thread(target=self.listen, daemon=True, name="fh-handoff").start()
 
     def listen(self):
+        import auto_chat
         with self.signal, self.server:
             while True:
-                ready, _, _ = select.select([self.server, self.signal], [], [])
+                auto_chat.tick(self.c)
+                ready, _, _ = select.select([self.server, self.signal], [], [], 1.0)
+                if not ready:
+                    continue
                 if self.signal in ready:
                     return
                 peer, _ = self.server.accept()
@@ -136,7 +141,10 @@ class Turn:
         self.exit.close()
         with contextlib.suppress(OSError):
             Path(address(self.turn)).unlink(missing_ok=True)
-        status = record(self.c.dir, "workbench.json").get("outcome")
+        outcome = record(self.c.dir, 'workbench.json')
+        status = outcome.get('outcome')
+        completed = (status in ('replied', 'done') and bool(outcome.get('turn_id'))
+                     and outcome['turn_id'] != self.previous_end and self.target is None)
         release = self.target if status == "interrupted" else None
         with contextlib.suppress(OSError):
             atomic(
@@ -146,6 +154,7 @@ class Turn:
                     turn=self.turn,
                     slot=self.n,
                     target=release,
+                    completed=completed,
                     revision=signature(self.c.dir),
                 ),
             )
@@ -213,7 +222,15 @@ def check(c, expected):
     # Called under both the new profile's controller lock and the shared writer lock.
     if c.busy or c.stopping or c.locked_elsewhere():
         raise ValueError(STALE)
-    if expected["kind"] == "transfer":
+    if expected['kind'] == 'after':
+        rec = record(c.dir, 'fh-turn.json')
+        if (rec.get('turn') != expected['revision'] or rec.get('slot') != expected['source']
+                or rec.get('active') or not rec.get('completed') or rec.get('target')
+                or rec.get('revision') != signature(c.dir)
+                or record(c.dir, 'workbench.json').get('outcome') not in ('replied', 'done')
+                or c.shell_proc is not None or c.queued):
+            raise ValueError(STALE)
+    elif expected["kind"] == "transfer":
         rec = record(c.dir, "fh-turn.json")
         if (
             rec.get("turn") != expected["revision"]
@@ -229,7 +246,34 @@ def check(c, expected):
         raise ValueError("Нет рабочего контекста для продолжения.")
 
 
+def after(c, body, guarded):
+    # Only a plain-text follow-up explicitly armed by the user. Never stop or
+    # steer a running owner. Revalidate under the same writer lock as send().
+    revision, source, text = body.get('revision'), body.get('source'), body.get('text')
+    if (not shared(c.dir) or type(source) is not int or source == slot()
+            or not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{32}', revision)
+            or not isinstance(text, str) or not text.strip() or text.lstrip().startswith(('!', '/'))):
+        raise ValueError(STALE)
+    expected = dict(kind='after', revision=revision, source=source)
+    # The native session lock is released just before the completion receipt.
+    # Wait briefly for that receipt only; never retry a send or wait on a new turn.
+    for _ in range(25):
+        rec = record(c.dir, 'fh-turn.json')
+        if rec.get('turn') != revision or rec.get('slot') != source:
+            raise ValueError(STALE)
+        if not rec.get('active'):
+            if not rec.get('completed'):
+                raise ValueError('Ответ не завершён успешно. Сообщение не отправлено.')
+            break
+        time.sleep(0.04)
+    else:
+        raise ValueError('Ожидается завершение ответа. Сообщение не отправлено.')
+    return {'result': guarded(c, text, _fh_expected=expected)}
+
+
 def handle(c, body, guarded):
+    if body.get('kind') == 'after':
+        return after(c, body, guarded)
     with c.lock:
         expected = action(c)
         if (

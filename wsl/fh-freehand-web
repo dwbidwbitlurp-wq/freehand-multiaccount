@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """One foreground Freehand web server per FH Menu slot; reopen it without restarting.
 
-The private FIFO accepts only a one-byte wakeup. No URL or user data crosses it.
+The private FIFO accepts O or # plus a validated local chat ID, never a URL or token.
 The server handles requests during its normal service loop, not in a second daemon.
 """
 
 import fcntl
 import os
 import runpy
+import re
 import stat
 import sys
 import threading
@@ -15,13 +16,17 @@ import webbrowser
 from pathlib import Path
 
 
-def reopen(pipe):
+CHAT = re.compile(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}')
+
+
+def reopen(pipe, sid=''):
     try:
         fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
             info = os.fstat(fd)
             if stat.S_ISFIFO(info.st_mode) and info.st_uid == os.getuid():
-                return os.write(fd, b"O") == 1
+                msg = ('#' + sid).encode('ascii') if sid else b'O'
+                return os.write(fd, msg) == len(msg)
         finally:
             os.close(fd)
     except OSError:
@@ -29,7 +34,7 @@ def reopen(pipe):
     return False
 
 
-def serve(pipe, extension):
+def serve(pipe, extension, sid):
     from freehand import cli, server
 
     try:
@@ -41,22 +46,42 @@ def serve(pipe, extension):
     if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid():
         sys.exit("Invalid slot reopen pipe.")
     original = server.make_server
+    address = server.address
+    if sid:
+        server.address = lambda httpd, hub: address(httpd, hub) + '#' + sid
 
     def make_server(*args, **kwargs):
         httpd, hub = original(*args, **kwargs)
         service = httpd.service_actions
         opening = None
+        queue = []
+        pending = b''
 
         def tick():
-            nonlocal opening
+            nonlocal opening, pending
             service()
             try:
-                request = os.read(fd, 4096)
+                pending += os.read(fd, 4096)
             except BlockingIOError:
-                return
-            if b"O" in request and not (opening and opening.is_alive()):
+                pass
+            while pending:
+                if pending.startswith(b'#'):
+                    if len(pending) < 23:
+                        break
+                    target, pending = pending[1:23].decode('ascii', 'replace'), pending[23:]
+                    if not extension or not CHAT.fullmatch(target):
+                        continue
+                    suffix = '#' + target
+                else:
+                    code, pending = pending[:1], pending[1:]
+                    if code != b'O':
+                        continue
+                    suffix = ''
+                if suffix not in queue and len(queue) < 64:
+                    queue.append(suffix)
+            if queue and not (opening and opening.is_alive()):
                 opening = threading.Thread(
-                    target=webbrowser.open, args=(server.address(httpd, hub),), daemon=True
+                    target=webbrowser.open, args=(address(httpd, hub) + queue.pop(0),), daemon=True
                 )
                 opening.start()
 
@@ -79,8 +104,12 @@ def main():
     if not 1 <= slot <= 500 or str(folder) != os.environ.get("FREEHAND_HOME"):
         sys.exit("Invalid FH Menu slot")
     pipe = folder / ".menu-reopen"
+    sid = os.environ.pop('FH_OPEN_CHAT', '')
+    if sid and (not CHAT.fullmatch(sid) or os.getenv('FH_CHAT_MODE') != 'Shared'
+                or not (Path.home()/'.freehand-shared/sessions'/sid/'session.json').is_file()):
+        return 3
     if sys.argv[1:] == ["reopen"]:
-        return 0 if reopen(pipe) else 3
+        return 0 if reopen(pipe, sid) else 3
     extension = None
     if os.environ.get("FH_CHAT_MODE") in ("Shared", "Agents"):
         extension = Path.home() / ".local/share/fh-agents/freehand-web.py"
@@ -102,8 +131,8 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return 0 if reopen(pipe) else 3
-        return serve(pipe, extension)
+            return 0 if reopen(pipe, sid) else 3
+        return serve(pipe, extension, sid)
 
 
 if __name__ == "__main__":

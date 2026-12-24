@@ -101,6 +101,15 @@ class Fake(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        assert self.path.startswith('/v1/models'), self.path
+        data = json.dumps({'data': [{'id': m} for m in ['mock1', 'mock2', 'mock-alias', 'mock-silent']]}).encode()
+        self.send_response(200)
+        self.send_header('Content-type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         seen.append(req)
@@ -121,6 +130,11 @@ class Fake(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":{"message":"intentional test error"}}')
             return
         answer = "mock:" + req["model"]
+        if 'LONG_BACKGROUND' in text:
+            time.sleep(2.4)
+        elif 'END_NATURALLY' in text:
+            time.sleep(1.0)
+            answer = 'CONTINUITY_OK'
         call = None
         if latest["role"] == "user" and ("TOOL_PROBE" in text or "SLEEP_PROBE" in text):
             command = (
@@ -151,7 +165,7 @@ class Fake(BaseHTTPRequestHandler):
             msg.update(tool_calls=[call], content=None)
         body = json.dumps(
             {
-                "model": req["model"],
+                "model": {'mock-alias':'mock-snapshot-123', 'mock-silent':None}.get(req['model'], req['model']),
                 "choices": [
                     {"message": msg, "index": 0, "finish_reason": "tool_calls" if call else "stop"}
                 ],
@@ -238,6 +252,16 @@ with agent._session_lock():
     run(cmd, "start", "two", "PARALLEL")
     assert run(cmd, "list").count("[running]") == 2
     assert run(cmd, "wait", "one", "two").count("[done]") == 2
+    assert 'mock-alias' in run(cmd, 'models')
+    report = run(cmd, 'run', 'picked', 'test', '--model', 'mock-alias', '--effort', 'high')
+    assert 'mock-snapshot-123' in report and seen[-1]['model'] == 'mock-alias', report
+    assert 'mock-snapshot-123' in run(cmd,'ask','picked','next')
+    report = run(cmd, 'run', 'silent', 'test', '--model', 'mock-silent')
+    assert 'ответ API: не указан' in report, report
+    count = len(seen)
+    run(cmd, 'run', 'noalias', 'test', '--model', 'missing', ok=False)
+    assert len(seen)==count and agent.cfg['model']=='mock1'
+    print('PASS helper catalog, override, resume, reported snapshot, no reported model and no silent fallback')
     assert "INITIAL_REPLY" in run(cmd, "run", "again", "FIRST_PROBE")
     assert "history:True" in run(cmd, "ask", "again", "FOLLOW_PROBE")
     run(cmd, "start", "slow", "SLEEP_PROBE")
@@ -269,7 +293,7 @@ assert c.agent.cfg["model"] == "mock1"
 assert c.agent.prompt.count(HINT) == 1 and len(c.agent.tools) == 1
 assert not (s / "config.json").exists()
 assert (View(s) / "config.json") == settings(1, s.name)
-assert len(agents(s.name)["agents"]) == 5
+assert len(agents(s.name)["agents"]) == 8
 assert (d / "transcript.json").read_bytes() == source
 assert migrate() == []
 # Timestamp changes in the legacy window must not spawn another chat.
@@ -283,20 +307,21 @@ print("PASS migrated old interactive chat, original unchanged, one prompt hint; 
 current(2)
 hub2 = server.Hub(work)
 c2 = hub2.controller(d.name)
-assert c2.agent.cfg["model"] == "mock2", c2.agent.cfg["model"]
+assert c2.agent.cfg["model"] == "mock1"
+assert json.loads((slot(2) / "config.json").read_text())["model"] == "mock2"
 assert "INTERNAL_TEST_FIELD" not in str(c2.agent.items) and "INITIAL_REPLY" in str(c2.agent.items)
 assert c2.send("FOLLOW_PROBE") == "started"
 c2.worker.join(10)
 assert not c2.busy
 assert control.history(s)[-1]["text"] == "history:True", control.history(s)[-1]
-assert seen[-1]["model"] == "mock2" and "INTERNAL_TEST_FIELD" not in str(seen[-1])
-print("PASS model and provider isolation, share on continuation")
+assert seen[-1]["model"] == "mock1" and "INTERNAL_TEST_FIELD" not in str(seen[-1])
+print("PASS shared chat model, local profile defaults, share on continuation")
 os.environ["FREEHAND_SESSION"] = str(s)
 assert "ACTIVE=2" in run(cmd, "run", "newhelper", "TOOL_PROBE")
-assert seen[-1]["model"] == "mock2"
+assert seen[-1]["model"] == "mock1"
 job = next(a for a in agents(s.name)["agents"] if a["name"] == "newhelper")
 print(job)
-assert job["calls"] == 2 and job["model"] == "mock2" and job["tools"] == 1 and job["wire"]
+assert job["calls"] == 2 and job["model"] == "mock1" and job["tools"] == 1 and job["wire"]
 assert "ACTIVE=2" in agents(s.name, "result", "newhelper", 2)["reply"]
 run(cmd, "start", "watch", "SLEEP_PROBE")
 time.sleep(1)
@@ -310,6 +335,12 @@ current(1)
 os.environ["FREEHAND_SESSION"] = str(s)
 assert not next(a for a in agents(s.name)["agents"] if a["name"] == "newhelper")["local"]
 assert "newhelper" not in run(cmd, "list")
+assert '--slot 2 newhelper' in run(cmd, 'list', '--shared')
+assert 'ACTIVE=2' in run(cmd, 'result', '--slot', '2', 'newhelper')
+assert 'ACTIVE=2' in run(cmd, 'wait', '--slot', '2', 'newhelper')
+run(cmd, 'stop', '--slot', '2', 'newhelper', ok=False)
+run(cmd, 'result', '--slot', '0', 'newhelper', ok=False)
+print('PASS read-only shared helper results without cross-profile control')
 try:
     agents(s.name, "stop", "newhelper", 2)
 except ValueError:
@@ -331,6 +362,26 @@ assert len(hub2.projects(work)[0]["sessions"]) == 1
 print("PASS two-way context, no double writer, no duplicate sidebar, read-only remote helper")
 new = hub.create(work)
 assert new.dir.parent == ROOT and new.agent.cfg["model"] == "mock1"
+def helper_model(payload):
+    req = type('Request', (), {'hub':hub})()
+    return server.Handler.post(req, ['api','sessions',new.dir.name,'fh-helper-model'],payload)
+
+assert 'mock-alias' in helper_model({'action':'get'})['models']
+assert helper_model({'action':'set','model':'mock-alias'})['model']=='mock-alias'
+os.environ['FREEHAND_SESSION']=str(new.dir)
+run(cmd,'run','by_picker','test')
+picked=next(x for x in agents(new.dir.name)['agents'] if x['name']=='by_picker')
+assert picked['request_model']=='mock-alias' and picked['reported_model']=='mock-snapshot-123',picked
+assert new.agent.cfg['model']=='mock1'
+try:
+    helper_model({'action':'set','model':'unlisted'})
+except server.ApiError:
+    pass
+else:
+    raise AssertionError('unlisted model')
+assert helper_model({'action':'get'})['model']=='mock-alias'
+assert helper_model({'action':'set','model':None})['model'] is None
+print('PASS web helper selection and reset independent of main chat')
 assert new.send("FIRST_PROBE") == "started"
 new.worker.join(10)
 assert "INITIAL_REPLY" in str(control.history(new.dir))
@@ -385,6 +436,26 @@ try:
         else:
             raise AssertionError("Unexpected double submit")
 
+    ask_peer('finish-naturally', 'active')
+    for _ in range(60):
+        other = new.state().get('fh_action')
+        if other and other['kind'] == 'transfer':
+            break
+        time.sleep(.025)
+    assert other and other['source']==2,other
+    follow={**other, 'kind':'after', 'text':'NEW_FROM_ONE'}
+    assert '[running]' in run(cmd,'list','--shared')
+    ask_peer('completed-naturally','success')
+    stale(new,dict(follow,text='!echo wrong'))
+    stale(new,dict(follow,source=3))
+    stale(new,dict(follow,revision='a'*32))
+    assert recover(new,follow)['result']=='started'
+    new.worker.join(10)
+    assert 'CONTINUITY_OK' in str(seen[-1]) and 'NEW_FROM_ONE' in str(seen[-1])
+    stale(new,follow)
+    assert 'done' in run(cmd,'wait','--slot','2','remains','--timeout','8')
+    assert sum('NEW_FROM_ONE' in str(r['messages'][-1]) for r in seen)==1
+    print('PASS natural handover: one follow-up, prior answer in context, remote helper not stopped')
     assert new.send("ERROR_PROBE") == "started"
     new.worker.join(8)
     action = new.state()["fh_action"]
@@ -414,13 +485,14 @@ try:
     stale(new, dict(transfer, revision="stale-request"))
     assert recover(new, transfer)["result"] == "started"
     ask_peer("check-stopped", "stopped")
+    stale(new,{**transfer,'kind':'after','text':'NOT_AFTER_INTERRUPT'})
     new.worker.join(8)
     assert not new.busy and not new.state().get("fh_action")
     assert seen[-1]["model"] == "mock1" and "Продолжи последнюю" in str(seen[-1]["messages"][-2:])
     assert "SLEEP_PROBE" in str(seen[-1])
     stale(new, transfer)
     print(
-        "PASS live two-process takeover: interrupted tool, verified release, continued with other model, stale request rejected"
+        "PASS live two-process takeover: interrupted tool, verified release, continued with shared model, stale request rejected"
     )
 finally:
     peer.stdin.close()
