@@ -12,7 +12,12 @@ dialog.fh-routing{width:min(496px,calc(100vw - 22px));max-height:92dvh;overflow:
 .fh-route-state{font-size:12px;color:var(--soft);background:var(--fill);padding:4px 9px;border-radius:16px}
 .fh-route-close,.fh-move{display:grid;place-items:center;width:30px;height:30px;color:var(--muted);border-radius:8px}
 .fh-route-close:hover,.fh-move:enabled:hover,.fh-route-head .fh-sort:hover{background:var(--hover);color:var(--ink)}
-.fh-route-queue{margin:12px 0;color:var(--muted)}
+.fh-route-top{flex-wrap:wrap}
+.fh-route-primary{display:flex;align-items:center;gap:6px 15px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:var(--fill);margin-top:12px;color:var(--muted)}
+.fh-route-primary strong{margin-right:auto}.fh-route-primary :is(b,strong){font-weight:600;color:var(--ink)}
+.fh-route-primary .fh-primary-error{color:var(--red)}.fh-route-primary .fh-cache{font-size:11px}
+.fh-order .fh-no-reserve{padding:10px;text-align:center}
+.fh-route-queue{margin:14px 0 8px;color:var(--muted)}
 .fh-sequence{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-weight:550}
 .fh-order{overflow:auto;max-height:clamp(132px,54dvh,456px);border:1px solid var(--hair);border-radius:12px;--meter:clamp(54px,16vw,82px);--move:30px;--gap:3px;--moves:calc(2 * var(--move) + var(--gap));overscroll-behavior:contain}
 .fh-route-head,.fh-route-line{display:grid;align-items:center;padding:5px 9px;gap:var(--gap);font-size:13px}

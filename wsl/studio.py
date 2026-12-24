@@ -133,8 +133,14 @@ def install_live_effort():
             result = sending(body, *args, **kwargs)
             if c.busy and not agent._compacting and isinstance(body, dict):
                 model = body.get('model')
-                publish({'model': model[:160] if isinstance(model, str) else '',
-                         'sent':effort_value(body), 'live':True})
+                wire = {'model': model[:160] if isinstance(model, str) else '',
+                        'sent':effort_value(body), 'live':True}
+                # The actual attempt can still be in flight when Auto switches.
+                # Use its local credential slot, never the next planned route.
+                n = getattr(agent, '_fh_api_slot', None)
+                if type(n) is int and n > 0 and agent.meta.get('auth') == 'chatgpt':
+                    wire['api_slot'] = n
+                publish(wire)
             return result
 
         def receive(kind, data):
@@ -321,6 +327,7 @@ if (String(view.next?.reasoning_effort).startsWith("persistent")) {
     if (!view.replaying && ev.id === view.session && view.state?.id === ev.id) {
       view.state.studio_wire = ev.wire;
       studioPaintWire();
+      if (typeof fhRenderAuto === 'function') fhRenderAuto();
     }
     return;
   }''')

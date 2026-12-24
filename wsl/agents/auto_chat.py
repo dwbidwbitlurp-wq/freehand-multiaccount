@@ -195,6 +195,12 @@ def options(chat, cfg, body):
                 )
             allowed = slots()
             requested = body.get("order")
+            # New web clients send the primary separately. Sorting or selecting
+            # reserves cannot silently make one of them the initial account.
+            if mode == "auto" and "primary" in body:
+                if not isinstance(requested, list) or not requested:
+                    raise ValueError("Выберите хотя бы один резервный профиль.")
+                requested = [body["primary"], *requested]
             if not isinstance(requested, list) or not 1 <= len(requested) <= len(
                 allowed
             ):
@@ -226,6 +232,36 @@ def options(chat, cfg, body):
                     "Настройки уже изменились в другом окне. Откройте их ещё раз."
                 )
             previous = st.get("current") or slot()
+            if mode == "auto" and "primary" in body:
+                # Threshold-driven changes do not change the edit version. Check
+                # the active account too, under the same lock as step().
+                if (
+                    st.get("current") != body.get("expected_current")
+                    or chosen[0]["n"] != previous
+                ):
+                    raise ValueError(
+                        "Основной профиль сменился. Снова откройте «Авто»."
+                    )
+                if st.get("current") and not any(
+                    old["n"] == previous and old["key"] == chosen[0]["key"]
+                    for old in st["order"]
+                ):
+                    raise ValueError(
+                        "В основном профиле сменился аккаунт. Проверьте вход."
+                    )
+                # This is the explicitly displayed primary, not an unselected reserve.
+                # A missing meter must not silently replace it on first activation.
+                chosen[0]["unknown"] = True
+            # Editing a queue must not launch a second copy of the preloaded tab.
+            keep_warm = (
+                mode == "auto"
+                and "primary" in body
+                and st.get("warm")
+                and not st.get("open_error")
+                and any(i["n"] == st["warm"] and i in st["order"] for i in chosen[1:])
+            )
+            warm = st.get("warm") if keep_warm else None
+            watched = st.get("warm_windows", []) if keep_warm else []
             st.clear()
             if chosen:
                 st.update(
@@ -235,7 +271,8 @@ def options(chat, cfg, body):
                     reason="selected",
                     current=chosen[0]["n"],
                     entering=chosen[0]["n"] != previous,
-                    warm=None,
+                    warm=warm,
+                    warm_windows=watched,
                     spent=[],
                 )
             else:
@@ -647,7 +684,7 @@ def install(controller):
         result = state(c)
         if shared(c.dir):
             try:
-                result["fh_auto"] = inspect_state(load(c.dir))
+                result["fh_auto"] = dict(inspect_state(load(c.dir)), local=slot())
             except (OSError, ValueError):
                 result["fh_auto"] = {"reason": "error"}
         return result

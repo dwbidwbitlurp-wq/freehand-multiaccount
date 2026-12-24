@@ -110,6 +110,44 @@ def run(home):
 
     opened = []
     ac.preopen = lambda c, n: opened.append((c.name, n))
+
+    # In the dialog only reserves are checked. Slot 1 stays primary even if
+    # the reserve has better limits or local usage data is unavailable.
+    def checked(n):
+        return dict(n=n, key=ac.profile(n)["key"], unknown=False)
+
+    def form(c):
+        saved = ac.load(c)
+        return dict(
+            action="save",
+            mode="auto",
+            version=saved.get("version"),
+            expected_current=saved.get("current"),
+            primary=checked(1),
+            order=[checked(2)],
+        )
+
+    cache(1, 8)
+    settings = form(a)
+    result = ac.options(a, cfg, settings)
+    assert result["current"] == 1 and result["warm"] == 2 and opened == [(a.name, 2)]
+    assert ac.options(a, cfg, form(a))["current"] == 1 and len(opened) == 1
+    old = form(a)
+    cache(1, 5)
+    assert ac.step(a)["current"] == 2
+    for payload in (old, dict(form(a), primary=checked(1), expected_current=2)):
+        try:
+            ac.options(a, cfg, payload)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("stale or reordered primary accepted")
+    assert ac.load(a)["current"] == 2
+    setup(a, (), "off")
+    opened.clear()
+    print(
+        "PASS: primary separate from reserve at 8%, no duplicate preopen, stale dialog rejected"
+    )
     # Different entry and continuation thresholds. Windows deliberately reversed.
     cache(1, 100, week=14)
     cache(2, 95, week=3.9)
@@ -132,20 +170,20 @@ def run(home):
     cache(1, 98, week=1)
     assert ac.step(a)["current"] == 3
     cache(1, 97, week=2)
-    assert setup(a,(1,3))["current"]==3  # Not eligible for re-entry.
-    setup(a,(),"off")  # Return to the original browser, then enable Auto there.
+    assert setup(a, (1, 3))["current"] == 3  # Not eligible for re-entry.
+    setup(a, (), "off")  # Return to the original browser, then enable Auto there.
     cache(2, 90, week=4)
     assert setup(a, (1, 2, 3))["warm"] == 2
     cache(2, 90, week=3.9)
     cache(1, 97, week=1)
     assert ac.step(a)["current"] == 3
-    setup(a,(),"off")
+    setup(a, (), "off")
     cache(1, 86, week=2)
     cache(2, 90, week=5)
     assert setup(a, (1, 2, 3))["warm"] == 2
     cache(1, None, "error")
     assert ac.step(a)["current"] == 2
-    setup(a,(),"off")
+    setup(a, (), "off")
     cache(1, 86, week=2)
     assert setup(a, (1, 2, 3))["warm"] == 2
     cache(1, 86, week=None)
