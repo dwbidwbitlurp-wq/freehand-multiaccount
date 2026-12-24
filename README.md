@@ -137,7 +137,9 @@ Open a shared web chat, select **Авто** next to the model, check the reserve
 
 The primary profile is separate. Checkboxes and arrows only change reserves. Selected profiles without readings come last when saved. When the window and request differ, **Окно #4 · API #3** means the current request uses profile 3’s credentials; **Далее #3** indicates the next planned profile. Window 3 need not be open. Chrome storage is separate, but the selected account receives the shared conversation context.
 
-The **5 ч** and **Неделя** columns show separate remaining percentages. Eligible profiles default to highest five-hour balance first. Click a period to sort. Saved queues keep their order.
+**Приоритет** defaults to eligible profiles with a full five-hour balance, followed by the nearest five-hour reset and then unmetered profiles. Click a period or **Сброс** to change the sort, or use the arrows for manual order. The selected mode persists. Older queues without a saved mode use **Приоритет**.
+
+**Резерв** excludes profiles with 5% or less over five hours or less than 4% weekly. **Ждут сброса** lists these separately, by the reset of the blocking window (the later of the two when both are insufficient). The expected date alone does not establish eligibility.
 
 | Condition | What happens |
 |---|---|
@@ -147,7 +149,7 @@ The **5 ч** and **Неделя** columns show separate remaining percentages. E
 | Quota updates lost after preload | Switch without waiting for the threshold. |
 | Unknown or delayed meter | An explicit quota-exhaustion response can advance to the next selected profile. |
 
-**Все** selects eligible reserves. **Сброс** sorts by the closest reset for that period. Confirm the red **Выключить авто** button to clear the queue and stop waiting. With Auto off each agent uses its original server account. Account pinning has been removed.
+**Все** selects all connected reserves, including those waiting for reset. Cyclic mode also checks those reserves while another profile is working. Verified renewals re-enter the pool without manual selection. **Сброс** sorts by the closest reset for that period. Confirm the red **Выключить авто** button to clear the queue and stop waiting. With Auto off each agent uses its original server account. Account pinning has been removed.
 
 During activity or viewing, meters update about every 10 seconds subject to provider backoff. Network failures, denied access and generic HTTP 429 are not proof of exhausted quota. Unavailable logins are skipped. A single pass stops at the end of the queue. **Ждать сброса** checks selected profiles every 5 or 10 minutes. A spent unmetered profile requires an explicit provider reset timestamp for reuse. No model probes.
 

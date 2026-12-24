@@ -82,7 +82,7 @@ const fhChooseRoute=guard(async ()=>{
     // Show unknown balances last among selected reserves. Keep spent and
     // unavailable accounts out of the default selection, and never auto-opt in.
     const unknown=p=>p.left==null;
-    const selected=()=>rows.filter(p=>p.selected&&!p.blocked).sort((a,b)=>unknown(a)-unknown(b));
+    const selected=()=>rows.filter(p=>p.selected&&!p.blocked);
     const entry=({n,key,unknown})=>({n,key,unknown});
     const mode=el('div','fh-cycle'),description=el('p','fh-cycle-explain');
     const cycle=el('input');cycle.type='checkbox';cycle.checked=[5,10].includes(info.interval);
@@ -93,15 +93,16 @@ const fhChooseRoute=guard(async ()=>{
     minutes.value=String(info.interval||5);
     mode.append(switchLabel,minutes);cycle.onchange=update;minutes.onchange=update;
     const toggle=el('input');toggle.type='checkbox';toggle.id='fh-check-all';
-    toggle.title='Выбрать все доступные резервы';toggle.setAttribute('aria-label',toggle.title);
+    toggle.title='Выбрать все резервы, включая ожидающие сброса';toggle.setAttribute('aria-label',toggle.title);
     const all=el('label','fh-all');all.append(toggle,el('span','','Все'));
     toggle.onchange=()=>{
       for(const p of rows)if(!p.blocked){p.selected=toggle.checked;p.unknown=!p.signal&&p.selected;}
       draw();
     };
     queue.append(all);
+    const waiting=el('div','fh-waiting');waiting.hidden=true;
     const save=fhButton(active?'btn fh-save':'btn ink fh-enable',active?'Сохранить':'Включить авто',
-      ()=>done({mode:'auto',primary:entry(primary),expected_current:info.current??null,interval:cycle.checked?Number(minutes.value):0,order:selected().map(entry)}));
+      ()=>done({mode:'auto',primary:entry(primary),priority:sort,expected_current:info.current??null,interval:cycle.checked?Number(minutes.value):0,order:selected().map(entry)}));
     save.title='Основной профиль не меняется при выборе резерва';
     // Each quota window has its own thresholds. The columns and sort use
     // the actual window durations; an absent window is never assumed to be 0%.
@@ -121,22 +122,28 @@ const fhChooseRoute=guard(async ()=>{
         const reset=fhResetLabel(primary,key);if(reset)meter.append(reset);fixed.append(meter);
       }
     }
-    const group=p=>p.blocked?4:p.reserve_low?3:unknown(p)?2:p.status!=='ok'||p.stale?1:0;
-    const resetAt=(p,key)=>p.resets?.[key]>Date.now()/1000?p.resets[key]:Infinity;
+    const paused=p=>p.reserve_low||Boolean(info.interval&&p.spent);
+    const group=p=>p.blocked?3:paused(p)?2:unknown(p)?1:0;
+    const now=Date.now()/1000;
+    const resetAt=(p,key)=>p.resets?.[key]>now?p.resets[key]:Infinity;
+    const due=p=>p.waiting_for?.length?Math.max(...p.waiting_for.map(key=>resetAt(p,key))):Infinity;
     function compare(a,b,key){
-      const byReset=key.endsWith('_reset'),col=key.replace(/_reset$/,'');
-      if(byReset){
-        const d=Number(a.blocked)-Number(b.blocked)||resetAt(a,col)-resetAt(b,col);
-        if(d)return d;
-      }
-      return group(a)-group(b)||((b[col]??-1)-(a[col]??-1))||
-        ((b.left??-1)-(a.left??-1))||resetAt(a,col)-resetAt(b,col)||a.n-b.n;
+      const diff=group(a)-group(b);
+      if(diff)return diff;
+      if(paused(a)&&paused(b))return due(a)-due(b)||a.n-b.n;
+      if(key==='manual'||a.blocked||unknown(a))return 0;
+      const col=key==='auto'?'five_hour':key.replace(/_reset$/,'');
+      const reset=resetAt(a,col)-resetAt(b,col)||0;
+      const balance=(b[col]??-1)-(a[col]??-1);
+      if(key==='auto')return Number(b[col]===100)-Number(a[col]===100)||reset||balance||b.left-a.left||a.n-b.n;
+      return (key.endsWith('_reset')?reset||balance:balance||reset)||b.left-a.left||a.n-b.n;
     }
-    let sort=info.mode==='auto'?'':'five_hour';
+    let sort=info.priority||'auto';
     function reorder(key){
       sort=key;rows.sort((a,b)=>compare(a,b,key));draw();list.scrollTop=0;
     }
-    heading.append(el('span','','Профиль'));
+    const smart=fhButton('fh-sort','Приоритет',()=>reorder('auto'));
+    smart.dataset.key='auto';smart.title='Полные 5 ч, затем ближайший сброс. Недоступные — отдельно.';heading.append(smart);
     for(const [key,text] of cols){
       const btn=fhButton('fh-sort',text,()=>reorder(key));
       btn.dataset.key=key;btn.title=`Сначала больший остаток: ${text}`;btn.setAttribute('aria-label',btn.title);
@@ -148,7 +155,10 @@ const fhChooseRoute=guard(async ()=>{
     function details(p,name){
       const known=!p.blocked && p.left!=null && (p.five_hour!=null||p.week!=null);
       const identity=el('span','fh-identity');identity.append(el('b','',`#${p.n}`));
-      if(p.n===info.warm)identity.append(el('span','fh-here','резерв'));
+      if(p.reserve_low){
+        const stamp=due(p);const tag=el('span','fh-was',p.waiting_for.includes('week')?'мало за неделю':'мало за 5 ч');
+        tag.title=Number.isFinite(stamp)?'Ожидаемый сброс: '+fhQuotaDate(stamp):'Не подходит для резерва';identity.append(tag);
+      }else if(p.n===info.warm)identity.append(el('span','fh-here','резерв'));
       else if(p.n===info.local && p.n!==current)identity.append(el('span','fh-here','здесь'));
       else if(p.spent)identity.append(el('span','fh-was','пройден'));
       if(known && !p.signal){
@@ -177,14 +187,16 @@ const fhChooseRoute=guard(async ()=>{
     }
     let initial;
     function update(){
-      const route=selected().map(p=>'#'+p.n).join(' → ');
-      sequence.textContent=route||'Отметьте профили ниже';sequence.title=route;
+      const route=selected().filter(p=>!paused(p)).map(p=>'#'+p.n).join(' → ');
+      const wait=selected().filter(paused).map(p=>'#'+p.n).join(' → ');
+      sequence.textContent=route||(wait?'Нет готовых':'Отметьте профили ниже');sequence.title=route;
+      waiting.hidden=!wait;waiting.textContent=wait?'Ждут сброса: '+wait:'';
       const total=rows.filter(p=>!p.blocked).length,count=selected().length;
       toggle.checked=total>0&&count===total;toggle.indeterminate=count>0&&count<total;
       toggle.disabled=!info.supported||!total;
       minutes.disabled=!cycle.checked||!info.supported;
       description.textContent=cycle.checked?'Цикл: после исчерпания ждём сброса и проверяем очередь по порядку.':'Один проход: когда лимиты закончатся, задача остановится.';
-      const signature=JSON.stringify([cycle.checked?minutes.value:null,selected().map(p=>p.n)]);
+      const signature=JSON.stringify([sort,cycle.checked?minutes.value:null,selected().map(p=>p.n)]);
       if(initial===undefined)initial=signature;
       save.hidden=active&&signature===initial;
       save.disabled=!info.supported||unavailable||(!route&&!cycle.checked);
@@ -203,28 +215,24 @@ const fhChooseRoute=guard(async ()=>{
         line.append(name);
         for(const delta of [-1,1]){
           const to=i+delta,move=fhButton('fh-move','',()=>{
-            sort='';[rows[i],rows[to]]=[rows[to],rows[i]];draw();
+            sort='manual';[rows[i],rows[to]]=[rows[to],rows[i]];draw();
             const row=list.querySelectorAll('.fh-route-line')[to];
             const again=row.querySelectorAll('.fh-move')[delta<0?0:1];
             (again.disabled?row.querySelector('input'):again).focus({preventScroll:true});
             row.scrollIntoView({block:'nearest'});
           },delta<0?'up':'down');
           move.title=`#${p.n} · ${delta<0?'выше':'ниже'}`;move.setAttribute('aria-label',move.title);
-          move.disabled=to<0||to>=rows.length;line.append(move);
+          move.disabled=to<0||to>=rows.length||group(p)>0||group(rows[to])!==group(p);line.append(move);
         }
         list.append(line);
       });update();
     }
     for(const p of rows)if(info.mode!=='auto'||(p.spent&&!info.interval))p.selected=false;
-    if(sort)reorder(sort);
-    else {
-      // A saved queue always wins. Sort only profiles not yet in it.
-      rows.sort((a,b)=>a.selected&&b.selected?unknown(a)-unknown(b):a.selected?-1:b.selected?1:compare(a,b,'five_hour'));
-      draw();
-    }
+    reorder(sort);
     const guide=el('details','fh-route-guide');
     guide.append(el('summary','','Как работает'),
-      el('p','','Без показаний — в конце очереди. Галочки и стрелки меняют только резерв. После выключения каждый агент использует аккаунт своего сервера.'),
+      el('p','','«Все» сохраняет и ожидающих сброса. Они остаются отмеченными и возвращаются в резерв после подтверждения лимитов.'),
+      el('p','','Приоритет: полные 5 ч, затем ближайший сброс. Без показаний — после готовых. Если не хватает обоих лимитов, ждём обоих сбросов. Галочки и стрелки меняют только резерв. После выключения каждый агент использует аккаунт своего сервера.'),
       el('p','','Проверка каждые 10 с. Резерв → переход: 5 ч — 10% → 5%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
       el('p','','Если после подгрузки пропали данные, переход сразу. Без счётчика — по ответу API об исчерпании квоты.'),
       el('p','','«Сброс» сортирует по ближайшему времени. При наведении — точная дата. Без счётчика для повторного входа нужен срок сброса от сервиса.'),
@@ -249,7 +257,7 @@ const fhChooseRoute=guard(async ()=>{
       });
       bar.append(off);
     }
-    box.append(top,fixed,queue,list);
+    box.append(top,fixed,queue,waiting,list);
     if(!rows.length)list.append(el('p','fh-no-reserve','Нет других профилей с входом в Freehand.'));
     if(!info.supported||!primary)box.append(el('p','fh-route-warning','Нужен вход в ChatGPT через Freehand.'));
     else if(info.next_check)box.append(el('p','fh-waiting','Ждём сброса · следующая проверка '+fhQuotaDate(info.next_check)));

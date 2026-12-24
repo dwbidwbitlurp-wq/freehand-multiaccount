@@ -93,12 +93,13 @@ def run(home):
     cache(2, 89)
     a, b = make(1), make(2)
 
-    def setup(chat=a, order=(1, 3, 2, 4), mode="auto"):
+    def setup(chat=a, order=(1, 3, 4), mode="auto", priority="manual"):
         return ac.options(
             chat,
             cfg,
             {
                 "mode": mode,
+                "priority": priority,
                 "action": "save",
                 "version": ac.load(chat).get("version"),
                 "order": [
@@ -160,6 +161,40 @@ def run(home):
         raise AssertionError("legacy override accepted")
     setup(a, (), "off")
     print("PASS: stale pins ignored and old UI requests rejected")
+    # Auto priorities are not a stale snapshot of the UI or selection order.
+    now = time.time()
+
+    def meter(n, h, w, short, week):
+        x = ac.profile(n).copy()
+        x.update(
+            left=min(h, w),
+            five_hour=h,
+            week=w,
+            resets={"five_hour": now + short, "week": now + week},
+        )
+        return x
+
+    x = meter(1, 100, 1, 30, 500)
+    y = meter(2, 0, 45, 800, 40000)
+    assert ac.eligible_after(x, now) == now + 500 < ac.eligible_after(y, now)
+    assert ac.eligible_after(meter(1, 4, 1, 400, 700), now) == now + 700
+    assert ac.eligible_after(meter(1, 100, 4, 200, 600), now) == 0
+    cache(1, 8)
+    cache(2, 83)
+    cache(3, 100, week=1)
+    cache(4, 100, week=28)
+    assert setup(a, (1, 3, 2, 4), priority="auto")["warm"] == 4
+    cache(4, 100, week=1)
+    cache(1, 5)
+    assert ac.step(a)["current"] == 2
+    for n in (3, 4):
+        (ac.slot_home(n) / "limits-cache.json").unlink()
+        (ac.slot_home(n) / "codex/auth.json").unlink()
+    setup(a, (), "off")
+    opened.clear()
+    print(
+        "PASS 1% week skipped; 100% first; first usable reset across different windows"
+    )
     # Different entry and continuation thresholds. Windows deliberately reversed.
     cache(1, 100, week=14)
     cache(2, 95, week=3.9)
@@ -278,7 +313,7 @@ def run(home):
         ]
         return ag
 
-    setup(a, (3, 4, 2))
+    setup(a, (3, 4))
     opened.clear()
     agents = [fake_agent(a, i) for i in range(3, 8)]
     traces = {ag: [] for ag in agents}
@@ -327,6 +362,7 @@ def run(home):
         "PASS five simultaneous Freehand calls: unknown -> explicit usage quota -> same next account; same tool pairs and model"
     )
     ag = agents[0]
+    setup(a, (4, 2))
     for code, http, partial in [
         ("access_denied", 403, False),
         ("other", 429, False),
@@ -352,7 +388,12 @@ def run(home):
             pass
         else:
             raise AssertionError("must not treat as success")
-        assert called == ["demo_4"] and ac.load(a)["current"] == 4
+        assert called == ["demo_4"]
+        if partial:
+            assert ac.load(a)["current"] == 2 and 4 in ac.load(a)["spent"]
+            setup(a, (4, 2))
+        else:
+            assert ac.load(a)["current"] == 4
     # An active request continues, but the next call (including the worker) uses the new profile.
     in_flight = threading.Event()
     release = threading.Event()
@@ -462,11 +503,81 @@ def run(home):
                 action="save",
                 mode="auto",
                 interval=minutes,
+                priority="manual",
                 version=ac.load(chat).get("version"),
                 order=[dict(checked(n), unknown=n in (3, 4)) for n in order],
             ),
         )
 
+    # Both meters refresh between scans. The five-hour reset must not win
+    # merely because it was listed before the earlier weekly reset.
+    soon = make(32)
+    cache(1, 0, week=50)
+    cache(2, 83, week=1)
+    now = time.time()
+    for number, index, delay in [(1, 1, 190), (2, 0, 55)]:
+        file = ac.slot_home(number) / "limits-cache.json"
+        record = json.loads(file.read_bytes())
+        record["windows"][index]["resets_at"] = now + delay
+        ac.atomic(file, record)
+    ac.options(
+        soon,
+        cfg,
+        dict(action="save", mode="auto", interval=5, order=[checked(1), checked(2)]),
+    )
+    frozen = ac.load(soon)
+    assert frozen["reset_priority"] == {"1": now + 190, "2": now + 55}
+    with (
+        patch.object(time, "time", return_value=frozen["next_check"] + 1),
+        patch.object(
+            ac, "refresh", lambda n, key: cache(n, 100 if n == 1 else 83, week=60)
+        ),
+    ):
+        ac._scan(soon, frozen)
+        assert ac.load(soon)["current"] == 2
+    print(
+        "PASS: earliest blocking weekly reset beats later 5h reset when both renew between scans"
+    )
+    # #1 is available already. #2 at 1% weekly stays selected, then recovers
+    # without waiting for #1 to run out or restarting the active call.
+    extra = make(33)
+    cache(1, 0)
+    cache(2, 100, week=1)
+    state = loop(extra, 5)
+
+    def renew_first(n, key):
+        cache(n, 80 if n == 1 else 100, week=60 if n == 1 else 1)
+
+    with (
+        patch.object(time, "time", return_value=state["next_check"] + 1),
+        patch.object(ac, "refresh", renew_first),
+    ):
+        ac._scan(extra, ac.load(extra))
+        mid = ac.load(extra)
+        assert (
+            mid["current"] == 1
+            and mid["spent"] == [2]
+            and ac.next_reserve(mid, 1) is None
+        )
+        assert all(
+            r["selected"]
+            for r in ac.options(extra, cfg, {"action": "get"})["rows"]
+            if r["n"] in (1, 2)
+        )
+    with (
+        patch.object(time, "time", return_value=mid["reserve_check"] + 1),
+        patch.object(ac, "refresh", lambda n, key: cache(n, 100, week=28)),
+    ):
+        ac._refresh_reserves(extra, mid)
+        resumed = ac.load(extra)
+        assert (
+            resumed["current"] == 1
+            and resumed["spent"] == []
+            and ac.next_reserve(resumed, 1) == 2
+        )
+    print(
+        "PASS: 1% weekly reserve remains selected and re-enters after verified reset during an active cycle"
+    )
     z = make(21)
     cache(1, 0)
     cache(2, 0)
@@ -521,7 +632,11 @@ def run(home):
     with patch.object(ac, "refresh", restored), ThreadPoolExecutor(2) as pool:
         pending = [pool.submit(w.call_model) for w in agents2]
         try:
-            assert reached.wait(2)
+            if not reached.wait(3):
+                for future in pending:
+                    if future.done():
+                        future.result()
+                raise AssertionError("workers did not reach waiting phase")
             assert not seen and not sent
             with ac.edit(z) as dest:
                 dest["next_check"] = time.time() - 0.1
