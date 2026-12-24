@@ -48,6 +48,7 @@ with (
                     accounts={
                         "test": dict(
                             subject=str(i),
+                            plan_usage=True,
                             refresh_token="dummy",
                             access_token=f"fake_{i}",
                             expires_at=time.time() + 3600,
@@ -85,7 +86,6 @@ with (
         )
 
     ac.profile = profile
-    ac.preopen = lambda *a: (_ for _ in ()).throw(AssertionError("no browser launch"))
     before = [(ac.slot_home(n) / "auth.json").read_bytes() for n in (3, 4)]
     calls = []
     events = []
@@ -152,7 +152,6 @@ with (
         )
         # Same shape as a ChatGPT plan quota rejection over a WebSocket.
         # No tool, no text, service status frames alone must not block handoff.
-        from unittest.mock import Mock
 
         profile_before = ac.profile
 
@@ -172,7 +171,6 @@ with (
             return v
 
         ac.profile = quota_profile
-        ac.preopen = Mock()
         ac.atomic(
             ac.path(c.dir),
             dict(
@@ -201,7 +199,11 @@ with (
                                 "response": {"id": "synthetic"},
                             },
                             {"type": "response.in_progress"},
-                            {"type": "codex.rate_limits"},
+                            {
+                                "type": "response.service_notice",
+                                "sequence_number": 2,
+                                "metadata": {"phase": "routing"},
+                            },
                             {
                                 "type": "error",
                                 "sequence_number": 3,
@@ -219,30 +221,104 @@ with (
                     self.events = iter(
                         [
                             {
+                                "type": "response.created",
+                                "response": {"id": "synthetic-next"},
+                            },
+                            {
+                                "type": "response.output_text.delta",
+                                "delta": "IN_PLACE_OK",
+                            },
+                            {
+                                "type": "response.output_item.done",
+                                "output_index": 0,
+                                "item": {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "content": [
+                                        {"type": "output_text", "text": "IN_PLACE_OK"}
+                                    ],
+                                },
+                            },
+                            {
                                 "type": "response.completed",
                                 "response": {
                                     "status": "completed",
-                                    "output": [],
+                                    "output": [
+                                        {
+                                            "type": "message",
+                                            "role": "assistant",
+                                            "content": [
+                                                {
+                                                    "type": "output_text",
+                                                    "text": "IN_PLACE_OK",
+                                                }
+                                            ],
+                                        }
+                                    ],
                                     "usage": {},
                                 },
-                            }
+                            },
                         ]
                     )
 
             def recv_json(self):
                 return next(self.events)
 
-        with patch.object(providers._wsclient(), "WebSocket", QuotaSocket):
+        sid = c.dir.name
+        events.clear()
+        c.busy = False
+        import subprocess
+
+        original_popen = subprocess.Popen
+
+        def no_browser(cmd, *args, **kwargs):
+            if any(
+                name in str(cmd).lower()
+                for name in (
+                    "fh-slot",
+                    "fh-open-browser",
+                    "chrome.exe",
+                    "msedge.exe",
+                    "brave.exe",
+                )
+            ):
+                raise AssertionError("unexpected browser launch")
+            return original_popen(cmd, *args, **kwargs)
+
+        with (
+            patch.object(providers._wsclient(), "WebSocket", QuotaSocket),
+            patch("subprocess.Popen", side_effect=no_browser),
+            patch(
+                "webbrowser.open",
+                side_effect=AssertionError("unexpected browser launch"),
+            ) as launch,
+        ):
             a.steerable = True
-            assert a.call_model()["status"] == "completed"
+            assert c.send("TEST_CONTINUE") == "started"
+            c.worker.join(12)
+            assert not c.worker.is_alive()
+            launch.assert_not_called()
+            assert not c.busy
+            assert hub.controller(sid) is c and c.agent is a
+            assert "IN_PLACE_OK" in str(a.items), (
+                trace,
+                c.agent.meta.get("status"),
+                [e["type"] for e in events][-15:],
+            )
+            assert "IN_PLACE_OK" in str(events)
+            saved = json.loads((c.dir / "transcript.json").read_bytes())["items"]
+            assert (
+                str(saved).count("IN_PLACE_OK") == 1
+                and str(saved).count("TEST_CONTINUE") == 1
+            )
+            assert ac.RESUME_NOTE not in str(saved)
         assert (
             trace == [7, 2]
             and ac.load(c.dir)["current"] == 2
             and ac.load(c.dir)["spent"] == [7]
         )
-        ac.preopen.assert_called_once_with(c.dir, 2)
         print(
-            "PASS: WebSocket plan rejection on #7 switched directly to cached #2 in the same call."
+            "PASS: WebSocket plan rejection on #7 continued via #2, rendered and saved once in original #4 chat without opening Chrome."
         )
     finally:
         c.busy = False

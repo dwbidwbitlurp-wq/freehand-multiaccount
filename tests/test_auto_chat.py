@@ -110,7 +110,16 @@ def run(home):
         )
 
     opened = []
-    ac.preopen = lambda c, n: opened.append((c.name, n))
+
+    def no_window(*args, **kwargs):
+        opened.append(True)
+        raise AssertionError("Auto must not spawn a browser, a slot server or a shell")
+
+    import types
+
+    ac.subprocess = types.SimpleNamespace(
+        Popen=no_window, DEVNULL=-3, SubprocessError=ac.subprocess.SubprocessError
+    )
 
     # In the dialog only reserves are checked. Slot 1 stays primary even if
     # the reserve has better limits or local usage data is unavailable.
@@ -131,8 +140,8 @@ def run(home):
     cache(1, 8)
     settings = form(a)
     result = ac.options(a, cfg, settings)
-    assert result["current"] == 1 and result["warm"] == 2 and opened == [(a.name, 2)]
-    assert ac.options(a, cfg, form(a))["current"] == 1 and len(opened) == 1
+    assert result["current"] == 1 and result["warm"] == 2 and not opened
+    assert ac.options(a, cfg, form(a))["current"] == 1 and not opened
     old = form(a)
     cache(1, 5)
     assert ac.step(a)["current"] == 2
@@ -147,7 +156,7 @@ def run(home):
     setup(a, (), "off")
     opened.clear()
     print(
-        "PASS: primary separate from reserve at 8%, no duplicate preopen, stale dialog rejected"
+        "PASS: primary separate from reserve at 8%, no browser launch, stale dialog rejected"
     )
     ac.atomic(
         ac.path(a), dict(mode="pin", current=2, version="old", order=[checked(2)])
@@ -255,7 +264,7 @@ def run(home):
     assert ac.step(a)["current"] == 1
     cache(1, 5)
     assert ac.step(a)["current"] == 3
-    assert opened == [(a.name, 3)]
+    assert not opened
     cache(1, 10)
     setup()
     cache(1, None, "error")
@@ -281,7 +290,7 @@ def run(home):
     cache(1, 10)
     with ThreadPoolExecutor(12) as pool:
         list(pool.map(ac.step, [a, b] * 10))
-    assert sorted(opened) == [(a.name, 3), (b.name, 3)]
+    assert not opened
     cache(1, 3)
     assert ac.step(a)["current"] == 3 and ac.step(b)["current"] == 3
     print(
@@ -343,9 +352,7 @@ def run(home):
     with ThreadPoolExecutor(5) as pool:
         replies = list(pool.map(lambda a: a.call_model(), agents))
     assert all(r["model"] == "server-snapshot" for r in replies)
-    assert opened == [(a.name, 4)] and all(
-        t == ["demo_3", "demo_4"] for t in traces.values()
-    )
+    assert not opened and all(t == ["demo_3", "demo_4"] for t in traces.values())
     assert ac.load(a)["current"] == 4 and ac.load(b)["current"] == 3
     assert "demo_" not in ac.path(a).read_text()
     import helper_choice
@@ -645,7 +652,7 @@ def run(home):
         finally:
             for w in agents2:
                 w.cancel()
-    assert seen == [1, 2] and sent == ["demo_2", "demo_2"] and opened == [(z.name, 2)]
+    assert seen == [1, 2] and sent == ["demo_2", "demo_2"] and not opened
     assert all(ac.RESUME_NOTE not in str(w.items) for w in agents2)
     print(
         "PASS 5/10 minute waiting, one scan for two live callers, broken first meter, no probes, one-shot note"
