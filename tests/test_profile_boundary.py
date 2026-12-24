@@ -134,7 +134,9 @@ with (
                     ac.atomic(
                         ac.path(c.dir),
                         dict(
-                            mode="pin",
+                            mode="auto",
+                            spent=[],
+                            warm=None,
                             current=n,
                             order=[dict(n=n, key=ac.identity(n)[0])],
                             version="test",

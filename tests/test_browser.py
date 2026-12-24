@@ -83,10 +83,12 @@ with (
     auto_chat.supported = lambda cfg: True
     auto_chat.auth.Store.access_token = lambda self, *args, **kwargs: 'demo'
     auto_chat.auth.list_models = lambda token: [{'slug':'mock'}, {'slug':'mock-alias'}]
+    sample_time=int(time.time())
     def demo_quota(n):
         hours,week={1:(None,None),2:(None,None),3:(100,14),4:(47,23),5:(1,14),6:(95,3),7:(None,None)}[n]
         return dict(n=n,key=str(n),left=min(hours,week) if hours is not None else None,
                     five_hour=hours,week=week,signal=hours is not None,checked=0,
+                    resets={'five_hour':sample_time+{3:7200,4:3600}.get(n,12200), 'week':sample_time+18000} if hours is not None else {},
                     status='ok' if hours is not None else 'signed_out' if n==7 else 'unlinked',
                     linked=hours is not None,blocked=n==7)
     auto_chat.profile = demo_quota
@@ -147,6 +149,7 @@ window.addEventListener('load',async()=>{
    return originalFetch(url,...args);
  };
  function pointer(b,kind,to=null){b.dispatchEvent(new PointerEvent(kind,{bubbles:true,pointerType:'mouse',relatedTarget:to}));}
+ window.addEventListener('error',e=>{clearInterval(check);document.body.dataset.test=String(step)+' '+e.message;});
  const check=setInterval(()=>{
   const q=(sel)=>document.querySelector(sel), btn=q('.fh-launch'), menu=q('.workspace-menu');
   const mini=q('#fh-peek'), row=q('.fh-mini-row'), pinned=q('#pinned-list .row');
@@ -206,7 +209,7 @@ window.addEventListener('load',async()=>{
     q('#input').value='KEEP_DRAFT'; drawSendButton();
     if(q('#send').hidden||!q('#fh-recover').hidden)return;
     q('#input').value=''; setState({...old,elsewhere:true,fh_action:{kind:'transfer',source:2,revision:'synthetic'}});
-    if(q('#fh-recover').hidden||!q('#fh-recover').textContent.includes('здесь'))return;
+    if(q('#fh-recover').hidden||q('#fh-recover').textContent!=='Настроить авто')return;
     savedState=old;
     q('#input').value='FOLLOW_TEXT';grow();
     if(q('#fh-recover').textContent!=='После ответа')throw Error('follow action');
@@ -271,6 +274,12 @@ window.addEventListener('load',async()=>{
     dlg.style.removeProperty('width');
     guide.querySelector('summary').click();if(!guide.open||!guide.textContent.includes('2% → 1%'))throw Error('help');
     guide.querySelector('summary').click();
+    const all=q('#fh-check-all'),cycle=q('#fh-wait-reset');
+    if(!all||all.checked||!cycle||cycle.checked||!q('.fh-interval').disabled)throw Error('wrong defaults');
+    all.click();if(q('.fh-sequence').textContent!=='#3 → #4 → #6 → #5 → #1')throw Error('select all');
+    all.click();cycle.click();if(q('.fh-interval').disabled||q('.fh-route-actions .ink').disabled)throw Error('cycle without reserves');
+    q('.fh-interval').value='10';q('.fh-sort[data-key="five_hour_reset"]').click();
+    if(getOrder()!=='4,3,6,5,1,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
     const third=q('.fh-route-line[data-slot="3"]');
     if(third.querySelector('[data-limit="five_hour"]').textContent!=='100%' || third.querySelector('[data-limit="week"]').textContent!=='14%')throw Error('wrong windows');
     if(q('.fh-order').scrollWidth>q('.fh-order').clientWidth+1)throw Error('overflow');
@@ -286,15 +295,29 @@ window.addEventListener('load',async()=>{
     if(q('.fh-sequence').textContent!=='#3 → #1')throw Error('unknown last');
     q('.fh-route-actions .ink').click();step++;
   }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
-    q('#fh-auto').click();step++;
+    if(!q('#fh-auto .fh-auto-glow'))throw Error('glow');q('#fh-auto').click();step++;
   }else if(step===302 && q('dialog[open] .fh-route-line')){
     if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #1')throw Error('auto not saved');
+    if(!q('#fh-wait-reset').checked||q('.fh-interval').value!=='10'||!q('#fh-check-all').indeterminate)throw Error('not persisted');
     q('.fh-route-close').click();step=304;
   }else if(step===304 && !q('dialog[open]')){
     if(!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');
     q('#fh-auto').click();step++;
   }else if(step===305 && q('dialog[open] .fh-off')){
-    q('.fh-route-actions .fh-off').click();step=303;
+    const off=q('.fh-routing .fh-off'),save=q('.fh-save');
+    if(!save.hidden||off!==off.parentElement.lastElementChild||off.textContent!=='Выключить авто'||q('.fh-routing').textContent.includes('Закрепить'))throw Error('wrong actions');
+    const rgb=getComputedStyle(off).backgroundColor.match(/[0-9.]+/g).map(Number);
+    if(!(rgb[0]>rgb[1]*2))throw Error('not red');
+    q('.fh-interval').value='5';q('.fh-interval').dispatchEvent(new Event('change'));
+    if(save.hidden)throw Error('dirty');
+    off.click();step=306;
+  }else if(step===306&&q('dialog.fh-off-confirm[open]')){
+    q('.fh-off-confirm .fh-cancel').click();step++;
+  }else if(step===307&&!q('.fh-off-confirm')&&q('.fh-routing[open]')){
+    if(q('.fh-interval').value!=='5'||q('#fh-auto').dataset.mode!=='auto')throw Error('cancel lost changes');
+    q('.fh-routing .fh-off').click();step++;
+  }else if(step===308&&q('.fh-off-confirm[open]')){
+    q('.fh-off-confirm .fh-off').click();step=303;
   }else if(step===303 && q('#fh-auto').textContent==='Авто'){
     q('.fh-picker').click();step=200;
   }else if(step===200 && q('.fh-model-select')){
