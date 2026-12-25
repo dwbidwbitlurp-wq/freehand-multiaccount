@@ -4,6 +4,8 @@ English | [Русский (README.ru.md)](README.ru.md)
 
 Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT profiles from one window. Compare remaining quotas, enable or temporarily disable profiles without deleting them, and continue a shared conversation. Control **Auto** centrally with optional chat-specific settings for the main agent and its helpers, and review historical account token statistics. Choose a separate helper model and compare the requested and API-reported model IDs.
 
+**Try the demos:** [Web Auto](https://freehand-auto-demo-251225.sizedforum16.chatgpt.site) uses the actual updated web component and synthetic data. [Studio demo](https://freehand-auto-demo-251225.sizedforum16.chatgpt.site/studio.html) is an interactive approximation of the Windows interface for exploring profiles, Auto and statistics; it is not the native WPF app or a Windows screenshot. Neither demo connects to your accounts or sends model requests.
+
 > **New installs share chat history across all FH Menu slots.** For separate histories use `-ChatMode Agents` or `-ChatMode Isolated`. [How it works](#shared-chats-and-subagents)
 
 ![Previous version of Freehand Studio in dark mode with synthetic profiles](studio-example.png)
@@ -16,11 +18,11 @@ Manage [Microsoft Freehand](https://github.com/microsoft/FreeHand) and ChatGPT p
 
 Click the **model name** in the composer to change reasoning effort. Click a stop or drag along the scale. Dragging previews levels and commits once on release. Click the name again inside the popover to search models and manage favorites, or type `/model` to open the catalog directly.
 
-![Quick effort picker, Persistent mode and searchable catalog](docs/studio-models.png)
+![Historical screenshot of the reasoning effort picker and searchable model catalog](docs/studio-models.png)
 
-In the expanded picker, a teal dot marks the main agent’s current request and a ring marks the last request between calls. “Ответ API” appears only when the API reports the level. Pending selections apply after work and queued messages finish. ChatGPT sign-in hides ∞ because the service rejects `clock`.
+In the expanded picker, a teal dot marks the main agent’s current request and a ring marks the last request between calls. “Ответ API” appears only when the API reports the level. Pending selections apply after work and queued messages finish. Available fixed reasoning levels depend on the selected model and connection; the pinned Freehand client uses provider or bundled model metadata, with a fallback when metadata is unavailable. A picker entry is not proof of acceptance by your account. See the current [OpenAI reasoning documentation](https://developers.openai.com/api/docs/guides/reasoning) for supported effort values.
 
-For GPT-6.3 Astra on the direct OpenAI Responses API with an API key, **∞** enables [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) in this web chat. Click **∞** again or use the reset arrow to return to your previous effort. The API allows up to 24 hours per turn and token usage may increase. Studio does not run a local timer.
+The historical screenshot includes an experimental ∞ control. It is not available for ChatGPT sign-in in this integration. The retained direct Responses API compatibility path is not an advertised mode or duration guarantee; use an experimental option only if the selected model and provider actually support it. Live account availability has not been verified.
 
 <details>
 <summary>Start screen and appearance</summary>
@@ -37,7 +39,7 @@ Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier
 - **Separate account and browser settings per slot:**
   - Separate `FREEHAND_HOME` (`~/.freehand-1`, `~/.freehand-2`, …, `~/.freehand-N`, mode `0700`) with `auth.json` (`0600`).
   - Separate `CODEX_HOME` (`~/.freehand-N/codex`, mode `0700`, `cli_auth_credentials_store = "file"`) for isolated per-account rate-limit checks.
-  - Separate Chromium browser profiles (`Freehand-1`, `Freehand-2`, …, `Freehand-N`) sharing **one** lightweight browser process inside a dedicated `--user-data-dir` (does not touch your personal Chrome/Edge/Brave profile).
+  - Separate Chromium browser profiles (`Freehand-1`, `Freehand-2`, …, `Freehand-N`) in a dedicated browser `--user-data-dir`, separate from your personal Chrome/Edge/Brave data directory. Chromium still uses multiple processes internally.
 - **Dynamic slot scaling & pagination:**
   - Starts with **10 slots** by default.
   - Scale up or down anytime right inside the console manager (`+` adds 5 slots, `+N` adds `N`, `S 25` sets exact total, up to 500) with automatic pagination (`<` / `>` or arrow keys).
@@ -50,10 +52,10 @@ Open **Settings → Appearance → Freehand Studio** to choose Graphite, Glacier
   - The manager retries a connection failure, timeout or temporary service outage once. If that still fails, the last confirmed reading (under one hour old) appears in gray with its age and reason, e.g. `~сеть 2м`. This is not a current quota. Access and login errors replace the meter instead. After a `429`, menu requests for that slot pause for five minutes, even with `R`.
   - A plan change (such as `PLUS→FREE`) is not proof of subscription expiry. Expiry or account restrictions are shown only on explicit provider signals; sign-in, permission and network errors are separate. The documented account API does not return the current subscription's paid-through date; Studio shows it as unavailable instead of substituting the token expiration or quota reset time.
   - Warns immediately (`[!] другая почта`) if a slot's rate-limit login belongs to a different email than its Freehand login.
-- **RAM-friendly by design:**
-  - **Smart mode (default):** opens only the lightweight Freehand UI for already signed-in slots (skipping the heavy `chatgpt.com` tab to save ~200+ MB RAM per open account), while still opening `chatgpt.com` + `Freehand` for empty/new slots.
-  - Switch anytime (`M`) between **Smart**, **Chrome + Freehand (both tabs)**, and **Chrome only (`chatgpt.com`, zero WSL/Freehand RAM)**.
-  - Stop a single slot (`X3`) or all servers (`X`) directly from the manager; rate-limit fetcher caps concurrency to 2 workers and exits immediately (`0` lingering `codex` processes).
+- **Launch modes and memory management:**
+  - **Smart mode (default):** opens only Freehand for already signed-in slots, avoiding an additional `chatgpt.com` tab, while still opening both tabs for empty/new slots. Memory consumption depends on the browser, conversation and active tasks.
+  - Switch anytime (`M`) between **Smart**, **Chrome + Freehand (both tabs)**, and **Chrome only (`chatgpt.com`, without starting a new Freehand server)**.
+  - Stop a single slot (`X3`) or all servers (`X`) directly from the manager. Rate-limit reads use at most two workers per batch and clean up their temporary Codex subprocesses after reading.
   - Background Freehand servers launch without cluttering the Windows taskbar with extra console windows.
 
 ## Console Manager Preview
@@ -122,7 +124,12 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 Open **Авто** in Studio. Choose common settings or a particular chat from the selector, adjust the power toggle and **Дополнительные настройки**, then click **Сохранить**. **Вернуть общие** restores inheritance. The **Статистика** tab refreshes the saved account readings about every five minutes while Studio is running; **Обновить** requests a refresh manually, subject to the per-account cooldown.
 
-- [Interactive web Auto preview](docs/auto-preview.html): download and open this HTML file locally. It uses the updated actual web component and built-in styles with synthetic data and an offline adapter. It does not contact your accounts or the provider. This is not a screenshot of native Windows Studio.
+- [Open the interactive web Auto demo](https://freehand-auto-demo-251225.sizedforum16.chatgpt.site) or [download the offline HTML preview](docs/auto-preview.html) and open it locally. Both use the updated web component and built-in styles with synthetic data and a mock adapter. The [interactive Studio demo](https://freehand-auto-demo-251225.sizedforum16.chatgpt.site/studio.html) illustrates the Windows layout and controls but is an approximate browser-based mock, not native WPF. No account or provider connection is made by these previews.
+
+![Actual browser screenshot of the synthetic web Auto component](docs/auto-modal-demo.jpg)
+
+*Actual browser screenshot of the updated web Auto demo with synthetic data, not native WPF.*
+
 - **Auto** settings provide a single opt-in policy for new shared chats and existing shared chats without their own settings. Auto is off until you explicitly enable it. When enabled with the defaults, the currently available authorized, enabled profiles are selected, with waiting for reset and a five-minute retry interval. You can customize the common queue and ordering. With **Все доступные профили** selected, a genuinely new slot above the previous maximum can enter the queue once its first identity is available. Filling an older empty slot or replacing the identity in a previously bound slot requires an explicit update to the queue; selecting a custom subset disables automatic additions. The common policy requires verified available quota before dispatching across profiles. Faulty, restricted or unverified accounts are skipped or await refreshed metadata; no access restrictions are bypassed.
 - A chat's own settings, including a manually selected Off state, override the common policy. Manage these separately in Studio or from the chat. Returning a chat to the common policy allows it to inherit future changes. Changing the common policy does not erase local overrides.
 - **Статистика** shows the sum of known account lifetime token counts, the number of distinct accounts observed and a 365-day heatmap. The activity streak uses confirmed activity across the stored history, not just the visible year; for a single account the current provider-reported streak can fill gaps when consistent with the confirmed records. Streaks across separate accounts are never added together. These are provider-reported [Codex account usage](https://developers.openai.com/codex/app-server#7-token-usage-chatgpt) statistics, not a bill, a Web ChatGPT-wide usage guarantee or an approximation derived from percentages. A supported Codex CLI and an existing, matching ChatGPT sign-in are required for refresh; missing counters, partial coverage and stale current-day readings are visibly distinguished, not counted as zero.
@@ -137,7 +144,7 @@ From the repository root on native Windows, run the isolated WPF Studio fixture:
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test_studio.ps1 -ScreenshotDir .\studio-demo-screenshots
 ```
 
-It captures `studio-profiles-demo.png`, `studio-auto-demo.png`, `studio-auto-advanced-demo.png` and `studio-stats-demo.png` from the real native window using a mock manager. No real accounts are needed. The new native screenshots have not been captured or verified on Windows for this branch; the images elsewhere in this README are historical.
+It captures `studio-profiles-demo.png`, `studio-auto-demo.png`, `studio-auto-advanced-demo.png` and `studio-stats-demo.png` from the real native window using a mock manager. No real accounts are needed. The new native screenshots have not been captured or verified on Windows for this branch; the Windows screenshots elsewhere in this README are historical.
 
 For an updated actual web-dialog screenshot, run the headless browser fixture from an isolated Freehand 0.1.5 environment with Chromium installed. Choose a new, not-yet-existing PNG filename in an existing directory:
 
@@ -188,7 +195,7 @@ The primary profile is separate. Checkboxes and arrows only change reserves. In 
 | Quota updates lost after reserve selection | Switch without waiting for the threshold. |
 | Unknown or delayed meter | An explicit quota-exhaustion response can advance to the next selected profile. |
 
-**Все** selects all eligible reserves, including those waiting for reset. Cyclic mode also checks those reserves while another profile is working. Verified renewals re-enter the pool without manual selection. **Сброс** sorts by the closest reset for that period. Turning Auto off for this chat stops waiting and preserves the local Off override. With Auto off each agent uses its original server account, unless that profile has been disabled. Account pinning has been removed.
+**Все** selects all eligible reserves, including those waiting for reset. Cyclic mode also checks those reserves while another profile is working. Verified renewals re-enter the pool without manual selection. **Сброс** sorts by the closest reset for that period. Turning Auto off for this chat stops waiting and preserves the queue, selected interval, priority and existing quota holds as a local Off override. A later enable does not erase a provider restriction or infer a quota reset. With Auto off each agent uses its original server account, unless that profile has been disabled.
 
 The open Auto dialog reads local cache every 10 seconds and listens for chat state changes. It never polls the provider itself. Active and prepared meters update independently, respecting provider backoff. A meter is optional. Temporary failures keep the checkbox selected. Never substitute a different identity when a slot is reused.
 
@@ -206,9 +213,9 @@ No fixed cycle count applies to a live turn. Stop cancels the turn; disabling Au
 
 ### Model and reasoning effort
 
-- On the same service, a shared chat remembers model, effort and Persistent across profiles and restarts. Hover previews; click or release the slider to save without sending a message. During a response the change waits until the entire turn finishes. A normal effort selection can also become the default for new chats on the current profile's matching connection.
+- On the same service, a shared chat remembers the selected model and supported reasoning effort across profiles and restarts. Hover previews; click or release the slider to save without sending a message. During a response the change waits until the entire turn finishes. An ordinary effort selection can also become the default for new chats on the current profile's matching connection.
 - **Агенты → Модель** chooses the model for new helpers in this chat only. With direct ChatGPT sign-in, the picker queries OpenAI for the selected profile. The report distinguishes requested model, sent effort and API-reported model ID when provided. The latter is a provider label, not independent verification.
-- Running helpers retain their settings. New helpers normally inherit the active regular effort if their model supports it, not Persistent. Use `fh-agent models` and `fh-agent start review 'Review changes' --model MODEL_ID --effort high` for a one-off choice. From another profile use `fh-agent list --shared` and `fh-agent result --slot 2 review`.
+- Running helpers retain their settings. New helpers normally inherit the active regular effort if their model supports it; experimental web-only settings do not automatically propagate to helpers. Use `fh-agent models` and `fh-agent start review 'Review changes' --model MODEL_ID --effort high` for a one-off supported choice. From another profile use `fh-agent list --shared` and `fh-agent result --slot 2 review`.
 
 ## Shared chats and subagents
 
@@ -256,8 +263,8 @@ If the server started before the update, you may need to restart it once. Wait f
 | `N` or `Enter` | Open the next available slot with >10% remaining |
 | `G` | Open the Studio window |
 | `E` | Open the next **empty** slot to sign in / register a new account |
-| `A` | Load all configured slots sequentially (with a 3s pause between windows) |
-| `L` / `L1`..`LN` | Link 5h/weekly rate limits for the next signed-in slot or slot `N` (one-time 1-click OAuth in that slot's browser profile) |
+| `A` | Load available enabled configured slots sequentially (with a 3s pause between windows) |
+| `L` / `L1`..`LN` | Link 5h/weekly rate limits for the next signed-in slot or slot `N` (complete OAuth in that slot's browser profile if needed) |
 | `T` | Pause/resume the automatic one-minute refresh |
 | `R` | Refresh statuses and re-fetch live limits in the background (non-blocking) |
 | `+` / `+N` | Add 5 slots (or `N` slots, e.g. `+10`) |
@@ -272,15 +279,17 @@ If the server started before the update, you may need to restart it once. Wait f
 - `fh-menu` — open the interactive console manager
 - `fh-next` / `fh-new` / `fh-all` — progressive launchers
 - `fh-status` / `fh-status --fresh` — print all slot statuses & rate limits
+- `fh-usage-stats --json` — show the local account-usage summary; `fh-usage-stats --refresh` requests a bounded refresh of already linked accounts
+- `fh-profile status N` — show a slot's local availability (the Studio row provides its guarded on/off control)
 - `fh-slot <N> <web|cli|login|limits|browser>` — run any slot `1..500` directly
 - `fh1`..`fh10`, `fh1-login`..`fh10-login`, `fh1-limits`..`fh10-limits`, `fh1-browser`..`fh10-browser`, `fh1-cli`..`fh10-cli` — quick aliases for slots 1–10
 
-## First-Time Account Setup (Once per Slot)
+## First-Time Account Setup
 
 1. Open an empty slot (`E` or `1`).
 2. Sign into ChatGPT Account #1 in the `chatgpt.com` tab.
 3. Switch to the **Freehand** tab in the **same** browser window → click **ChatGPT → Sign in with ChatGPT** and approve.
-4. If the matching Codex authorization already exists, its limits and supported account usage can be read without another sign-in. Otherwise, for those features, press **`L1`** (or **`L`**) and approve the 1-click OAuth prompt in that same browser window.
+4. If the matching Codex authorization already exists, its limits and supported account usage can be read without another sign-in. Otherwise, for those features, press **`L1`** (or **`L`**) and complete the required OAuth prompts in that same browser window.
 5. Repeat for additional accounts in slots `2`, `3`, … — **1 browser profile window = 1 ChatGPT account**.
 
 > **WSL paths note:** Because Freehand runs inside WSL2 Linux, Windows paths like `C:\Users\Name\project` are accessed as `/mnt/c/Users/Name/project` (or `/mnt/d/...`). For general chats, choose **Conversation (Its own folder)** in Freehand.
@@ -295,7 +304,7 @@ By default, your saved accounts (`~/.freehand-*`) and browser profiles (`browser
 ## Security & Privacy
 
 See [SECURITY.md](SECURITY.md). In brief:
-- Credentials live only on your machine (`~/.freehand-N/auth.json` and `~/.freehand-N/codex/auth.json`, mode `0600`, inside `0700` dirs).
+- Credential files are stored locally (`~/.freehand-N/auth.json` and `~/.freehand-N/codex/auth.json`, mode `0600`, inside `0700` dirs); provider requests use the applicable authorization.
 - Local Freehand servers listen exclusively on `127.0.0.1` and never save `?token=` URLs to disk.
 - Browser profile isolation separates cookies and sessions only — it does **not** change your IP address or bypass provider policies or workspace restrictions (`3p_login_workspace_scope_denied`).
 

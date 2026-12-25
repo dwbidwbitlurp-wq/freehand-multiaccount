@@ -46,18 +46,24 @@ const rows=[
  {n:6,key:'demo-6',five_hour:65,week:74,signal:true,ready:false,status:'disabled',available:false,left:65,blocked:true,resets:{}},
 ];
 const defaults={mode:'off',source:'global',interval:5,priority:'auto',local:2,current:null,supported:true,version:null};
+const defaultOrder=rows.filter(r=>r.available).map(r=>({n:r.n,key:r.key,unknown:!r.signal}));
 let settings={...defaults},sequence=0;
 const view={session:'preview',state:{id:'preview',fh_auto:{...settings}}};
 const changed=()=>{view.state.fh_auto={...settings};window.dispatchEvent(new Event('freehand-state'));};
 async function api(url,body){
  if(url!=='/api/sessions/preview/fh-auto')throw Error('Preview only');
- if(body.action==='get')return {...settings,rows:rows.map(r=>({...r,selected:settings.mode==='auto'&&!!settings.order?.some(x=>x.n===r.n),unknown:!r.signal}))};
+ if(body.action==='get')return {...settings,rows:rows.map(r=>({...r,selected:!!settings.order?.some(x=>x.n===r.n),unknown:!r.signal}))};
  if(body.version!==settings.version)throw Error('Настройки изменились');
  if(body.action==='inherit'){
-   settings={...defaults,version:'fixture-'+(++sequence)};
+   settings={...defaults,version:'fixture-'+(++sequence),order:defaultOrder,primary:defaultOrder[0]?.n};
  }else if(body.action==='save'){
-   settings={...defaults,source:'chat',mode:body.mode,version:'fixture-'+(++sequence)};
-   if(body.mode==='auto')Object.assign(settings,{current:body.primary?.n||2,primary:body.primary?.n||2,interval:body.interval,priority:body.priority,order:[body.primary,...body.order]});
+   if(body.mode==='off'){
+     settings={...settings,source:'chat',mode:'off',current:null,version:'fixture-'+(++sequence)};
+   }else{
+     const order=[body.primary,...body.order];
+     const current=order.find(e=>rows.some(r=>r.n===e.n&&r.ready))?.n||null;
+     settings={...defaults,source:'chat',mode:'auto',version:'fixture-'+(++sequence),current,primary:current||body.primary?.n,interval:body.interval,priority:body.priority,order};
+   }
  }else if(body.action==='check_now')settings.manual_until=t()+60;
  else throw Error('Preview only');
  return {...settings};
