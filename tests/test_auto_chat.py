@@ -1552,24 +1552,70 @@ def run(home):
         assert sum(pool.map(click, range(8))) == 1 and jobs.call_count == 1
     ac._scan(nowchat, ac.load(nowchat))
     assert ac.waiting(ac.load(nowchat)) and ac.load(nowchat)["current"] is None
-    # No status on slot 4, no deadline supplied, and a manual button was
-    # pressed. None of those facts grants permission to infer a reset.
-    assert 4 not in ac.options(nowchat,cfg,{"action":"get"})["retryable"]
-    due = ac.load(nowchat)["next_check"]
+    # The unmetered slot is eligible for a real turn at the next interval,
+    # not immediately after a click. A later service deadline still wins.
+    assert 4 in ac.options(nowchat,cfg,{"action":"get"})["retryable"]
+    assert ac.load(nowchat)["next_check"] == due
     assert not click(1)
     with (
         patch.object(time, "time", return_value=time.time() + 61),
         patch.object(ac, "schedule_scan") as jobs,
     ):
         assert click(1) and jobs.call_count == 1
-    for cycle in range(3):
-        snap=ac.load(nowchat)
-        with patch.object(time,'time',return_value=snap['next_check']+1):
-            ac._scan(nowchat,snap)
-        assert ac.waiting(ac.load(nowchat)) and ac.load(nowchat)['current'] is None
-    print(
-        "PASS manual scan: 1/8 simultaneous clicks, cooldown, official deadline respected"
-    )
+        ac._scan(nowchat, ac.load(nowchat))
+        assert ac.load(nowchat)['next_check']==due
+    with patch.object(time,'time',return_value=due):
+        ac._scan(nowchat, ac.load(nowchat))
+        resumed=ac.load(nowchat)
+        assert resumed['current']==4 and resumed['trial']==[4] and 3 in resumed['spent']
+        assert resumed['interval']==5 and resumed['holds']['3']['until']>due
+    print('PASS manual check keeps the original timer and provider deadline')
+
+    def no_reset_case(i, minutes, strict, retry_after=None):
+        chat = make(i)
+        ac.options(chat, cfg, dict(mode='auto', action='save', interval=minutes,
+                   verified_only=strict, order=[dict(checked(4),unknown=True)]))
+        ag = fake_agent(chat, i + 1)
+        ag.cfg['stream_max_retries'] = 0
+        ag.save_transcript()
+        moment = [time.time()]
+        start = moment[0]
+        sent = []
+        def send(token,kind):
+            assert token=='demo_4' and kind=='chatgpt'
+            sent.append(round(moment[0]-start))
+            assert sum(item.get('output')=='finished once' for item in ag.items)==1
+            assert sum(ac.RESUME_NOTE in str(item) for item in ag.items)==int(len(sent)>1)
+            if len(sent)<3:
+                raise HTTPStatusError(429,'{"error":{"code":"usage_limit_reached"}}',retry_after)
+            return {'model':'test','output':[]}
+        scans=[]
+        def advance(c,st):
+            assert len(scans)<12 and ag._fh_waiting
+            scans.append(st['next_check'])
+            moment[0]=max(moment[0],st['next_check'])
+            ac._scan(c,st)
+        ag._send_request=send
+        ag._sleep=lambda t:None
+        with patch.object(time,'time',lambda:moment[0]), patch.object(ac,'schedule_scan',advance), \
+             patch.object(ac,'refresh',side_effect=AssertionError('no external quota probe')):
+            assert ag.call_model()['model']=='test'
+        assert not ag._fh_waiting and not ac.load(chat).get('trial')
+        assert ac.load(chat)['current']==4 and not ac.load(chat)['holds']
+        return sent
+    for i, minutes, strict in ((0xd11,5,True),(0xd13,10,True),(0xd15,5,False)):
+        assert no_reset_case(i,minutes,strict)==[0,minutes*60,minutes*120]
+    assert no_reset_case(0xd17,5,True,900)==[0,900,1800]
+    with patch.object(time,'time',return_value=1000):
+        err=ModelError(429,'{"error":{"code":"usage_limit_reached","resets_at":1100,"resets_in_seconds":850}}')
+        assert ac.official_reset(err,1700)==1850 and ac.official_reset(err,1900)==1900
+    assert not ac._can_retry_unmetered(ac.profile(4),{'reason':'quota'})
+    assert not ac._can_retry_unmetered(ac.profile(4),{'reason':'quota','since':100,'quota':{'week':1}})
+    single=make(0xd19)
+    ac.options(single,cfg,dict(action='save',mode='auto',verified_only=True,order=[checked(4)],interval=0))
+    done=ac.step(single,failed=4,version=ac.load(single)['version'])
+    assert not ac.waiting(done) and not done.get('current') and not done.get('next_check')
+    print('PASS no reset date: 5/10 minute cycles, single pass, Retry-After, one copy of tool output')
     # Old high levels cannot override a newer explicit quota response.
     cache(1, 80)
     cache(2, 0)

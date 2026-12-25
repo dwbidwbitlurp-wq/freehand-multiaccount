@@ -464,7 +464,8 @@ def options(chat, cfg, body):
                 raise ValueError("Проверить вручную можно раз в минуту.")
             if st["next_check"] <= now or st["next_check"] != body.get("next_check"):
                 raise ValueError("Проверка уже запущена или завершилась.")
-            st.update(next_check=now, manual_at=now, manual_until=now + 60)
+            st.update(scheduled_check=st["next_check"], next_check=now,
+                      manual_at=now, manual_until=now + 60)
         schedule_scan(chat, st)
     if body.get("action") == "save":
         mode = body.get("mode")
@@ -694,24 +695,37 @@ def options(chat, cfg, body):
             and not p["blocked"]
             and p["left"] is None
             and ((hold := st.get("holds",{}).get(str(p["n"]),{})).get("until") or not hold or
-                 hold.get("reason") in ("temporary","login","unavailable","unknown"))
+                 hold.get("reason") in ("temporary","login","unavailable","unknown") or
+                 _can_retry_unmetered(p, hold))
             and (p["spent"] or waiting(st))
         ]
     return res
 
 
-def official_reset(exc):
-    # Only use a timestamp explicitly supplied with the quota error. Never
-    # derive it from a generic 429, network error or local window estimate.
+def _can_retry_unmetered(p, hold):
+    # Retry only a known quota response to a task on a meterless login.
+    # Detaching a reader must not erase a rejection with a known balance.
+    since = hold.get("since")
+    return (no_meter(p) and hold.get("reason") == "quota" and not hold.get("until")
+            and "quota" not in hold and not hold.get("windows")
+            and type(since) in (float, int) and since > 0)
+
+
+def official_reset(exc, retry_at=0):
+    """Use the longest explicit service deadline; never invent a reset."""
+    now = time.time()
+    stamps = [retry_at]
     try:
         obj = json.loads(exc.body)
         err = obj.get("error", obj)
-        stamp = err.get("resets_at")
-        if isinstance(stamp, (float, int)) and time.time() < stamp < 253402300800:
-            return stamp
+        stamps.append(err.get("resets_at"))
+        delay = err.get("resets_in_seconds")
+        if type(delay) in (int, float) and 0 < delay < 253402300800 - now:
+            stamps.append(now + delay)
     except (ValueError, TypeError, AttributeError):
         pass
-    return None
+    return max((stamp for stamp in stamps if type(stamp) in (float, int)
+                and now < stamp < 253402300800), default=None)
 
 
 def step(
@@ -740,6 +754,7 @@ def step(
                     st.pop('waiting_since',None)
                     st.pop('next_check',None)
                     st.pop('manual_at',None)
+                    st.pop('scheduled_check',None)
             return st
         if st.get("service_pause"):
             # A meter tick cannot override a service backoff or a 403.
@@ -1010,15 +1025,17 @@ def _check_entry(chat, snapshot, entry):
         # No meter. A missing reset date does not mean permanent exhaustion.
         # Only a real pending turn can try this account after a full interval.
         manual = snapshot.get("manual_at") == snapshot["next_check"]
+        retry_quota = _can_retry_unmetered(p, hold)
         due = hold.get("until") or (
-            0 if manual else hold.get("since", 0) + snapshot["interval"] * 60
+            0 if manual and not retry_quota else hold.get("since", 0) + snapshot["interval"] * 60
         )
         if (
             (no_meter(p) if entry.get('verified_only') else entry.get('unknown'))
-            # Manual/periodic refresh authorizes a metadata check, not another
-            # inference. In an old saved hold with no reason or deadline we
-            # cannot distinguish a confirmed quota denial; fail closed.
-            and (not hold or hold.get("until") or hold.get("reason") in ("temporary","login","unavailable","unknown"))
+            # Neither a manual check nor a settings change removes the wait
+            # following an explicit quota rejection. This only admits a trial;
+            # it never sends a probe or starts an idle conversation.
+            and (not hold or hold.get("until") or retry_quota or
+                 hold.get("reason") in ("temporary","login","unavailable","unknown"))
             and not p["blocked"]
             and not hold.get("windows")
             and not hold.get("quota")
@@ -1038,6 +1055,15 @@ def _check_entry(chat, snapshot, entry):
     ):
         pass
     return None
+
+
+def _reschedule(st):
+    # An unsuccessful manual check must not restart the periodic timer.
+    now = time.time()
+    scheduled = st.pop("scheduled_check", None)
+    st.pop("manual_at", None)
+    due = now + 60 * st["interval"]
+    st["next_check"] = min(due, max(now, scheduled)) if scheduled else due
 
 
 def _scan(chat, snapshot):
@@ -1090,10 +1116,11 @@ def _scan(chat, snapshot):
         with edit(chat) as st:
             if not _unchanged(snapshot, st):
                 return
-            st.pop("manual_at", None)
             if not ready:
-                st["next_check"] = time.time() + 60 * st["interval"]
+                _reschedule(st)
                 return
+            st.pop("manual_at", None)
+            st.pop("scheduled_check", None)
             # Retain the user-approved order. Missing readers are not quota signals.
             ordering = st.get("priority", "auto")
             now = time.time()
@@ -1148,7 +1175,7 @@ def schedule_scan(chat, st):
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             with contextlib.suppress(OSError, ValueError), edit(chat) as live:
                 if _unchanged(st, live):
-                    live["next_check"] = time.time() + 60 * live["interval"]
+                    _reschedule(live)
         finally:
             with _lock:
                 _pending.discard(chat)
@@ -1472,7 +1499,7 @@ def _retry_hint(agent, enabled):
             # its code. An explicit sharing/policy refusal is not a stale login.
             error=ModelError(exc.status if isinstance(exc,HTTPStatusError) else 200,exc.body)
             if _hard_denial(error): raise error from None
-            if not enabled: raise
+            if not enabled and error.code not in QUOTA: raise
             delay = exc.retry_after
             if (
                 isinstance(delay, (int, float))
@@ -1846,7 +1873,7 @@ def attach(agent, chat):
                                 failed=n,
                                 version=version,
                                 generation=generation,
-                                deadline=official_reset(exc),
+                                deadline=official_reset(exc, hint[0]),
                             )
                         raise
                     fragment = "".join(draft)
@@ -1865,7 +1892,7 @@ def attach(agent, chat):
                         version=version,
                         generation=generation,
                         failure=failure,
-                        deadline=official_reset(exc) if failure == "quota" else None,
+                        deadline=official_reset(exc, hint[0]) if failure == "quota" else None,
                     )
                     if new.get("version") != version:
                         raise
