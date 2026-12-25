@@ -1547,12 +1547,22 @@ def _service_error(exc, hint):
     if _hard_denial(exc) or exc.code in QUOTA:
         return False
     return (
-        exc.status in (403, 429, 500)
+        exc.status in (403, 408, 429, 500)
         or (exc.status in (502, 503, 504) and hint > time.time())
+        # Freehand wraps a lost stream or failed name lookup in a status-0
+        # ModelError after native retries. These are not quota failures. Never
+        # match arbitrary local errors (checkpoint, disabled profile, etc.).
+        or (exc.status == 0 and exc.body.startswith((
+            "the connection was cut before the reply was finished",
+            "the service's address could not be found (DNS)",
+            "the connection was refused (is the service running at that address?)",
+        )))
         or (
-            exc.status == 200
-            and exc.code
-            in {"server_overloaded", "rate_limit_exceeded", "rate_limit_error"}
+            exc.status == 200 and exc.code in {
+                "server_overloaded", "rate_limit_exceeded", "rate_limit_error",
+                "server_error", "internal_server_error", "service_unavailable",
+                "temporarily_unavailable", "gateway_timeout", "upstream_timeout",
+            }
         )
     )
 
@@ -1593,7 +1603,7 @@ def _wait_service(agent, chat, st):
 def _temporary(exc):
     # Freehand has exhausted its own retries. A connection failure before
     # any output is not evidence that the slot has exhausted its quota.
-    return exc.status in (408, 502, 503, 504) or (
+    return exc.status in (502, 503, 504) or (
         exc.status == 0
         and exc.body.startswith(
             (
