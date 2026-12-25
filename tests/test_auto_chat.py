@@ -1011,6 +1011,55 @@ def run(home):
         "PASS same identity, repeat temporary 403 at 300 and 600 s, 429/500/503 backoff, Retry-After, one checkpoint"
     )
 
+    # Exercise the actual transport-to-ModelError conversion after the native
+    # retry budget, not just synthetic messages passed to the classifier.
+    import socket
+    import urllib.error
+    from freehand.runtime.agent import StreamInterrupted, StreamFailure
+
+    def reconnect_case(i, failure, seconds=300, *, partial=False, enabled=True):
+        c=make(i)
+        loop(c, 5 if enabled else 0, (3, 4))
+        a=fake_agent(c, i+1)
+        a.cfg.update(stream_max_retries=0,unbounded_connection_retries=False)
+        a.save_transcript()
+        moment=[time.time()]
+        start=moment[0]
+        sent=[]
+        def dispatch(token, kind):
+            sent.append((token,round(moment[0]-start)))
+            assert len(sent)<=2 and a.items[-1]['output']=='finished once'
+            if len(sent)==1:
+                if partial:
+                    a._on_stream('response.output_text.delta',{'delta':'already received'})
+                raise failure
+            return {'model':'ok'}
+        def wait(t):
+            st=ac.load(c)
+            assert a._fh_waiting and not st['spent'] and st['service_pause']['slot']==3
+            assert moment[0] < st['service_pause']['until']
+            moment[0]=st['service_pause']['until']
+        a._send_request=dispatch
+        a._sleep=wait
+        with patch.object(time,'time',lambda:moment[0]), patch.object(ac,'schedule_scan',side_effect=AssertionError('not quota')):
+            if not enabled or partial:
+                try:a.call_model()
+                except ModelError:pass
+                else:raise AssertionError('unsafe replay or incorrect one-pass retry')
+                assert sent==[('demo_3',0)]
+            else:
+                assert a.call_model()['model']=='ok'
+                assert sent==[('demo_3',0),('demo_3',seconds)],sent
+            assert not getattr(a,'_fh_waiting',False) and not ac.load(c).get('service_pause')
+    reconnect_case(0xeee0,StreamInterrupted())
+    reconnect_case(0xeee2,urllib.error.URLError(socket.gaierror(-3,'temporary DNS failure')))
+    reconnect_case(0xeee4,urllib.error.URLError(ConnectionRefusedError()))
+    reconnect_case(0xeee6,StreamFailure('server_error','{"error":{"code":"server_error"}}',471),471)
+    reconnect_case(0xeee8,HTTPStatusError(408,'timeout',480),480)
+    reconnect_case(0xeeea,StreamInterrupted(),partial=True)
+    reconnect_case(0xeeec,StreamInterrupted(),enabled=False)
+    print('PASS transport: interrupted stream, DNS, refusal, server_error, 408, same login, partial guard, single pass')
+
     for i, denial in enumerate(
         (
             "access_denied",
@@ -1121,6 +1170,64 @@ def run(home):
     print(
         "PASS three agents sleeping, one shared recovery request, every pending job completed once"
     )
+
+    # All three requests have already been sent when the first error lands.
+    # The longest Retry-After wins regardless of the order of the failures.
+    def conflicting_deadlines():
+        c=make(0xef00)
+        loop(c,5,(3,4))
+        start=time.time()
+        moment=[start]
+        all_started=threading.Barrier(3,timeout=6)
+        all_waiting=threading.Barrier(4,timeout=6)
+        timer=threading.Event()
+        release=threading.Event()
+        probe=threading.Event()
+        peers=[fake_agent(c,0xef01+i) for i in range(3)]
+        errors=[HTTPStatusError(403,'temporary'),HTTPStatusError(429,'temporary',725),StreamInterrupted()]
+        seen=[[] for _ in peers]
+        def dispatch(i,token,kind):
+            assert token=='demo_3' and peers[i].items[-1]['output']=='finished once'
+            seen[i].append(round(moment[0]-start))
+            if len(seen[i])==1:
+                all_started.wait()
+                raise errors[i]
+            assert len(seen[i])==2
+            probe.set()
+            assert release.wait(6)
+            return {'model':'ok'}
+        def wait(a,seconds):
+            if not getattr(a,'did_wait',False):
+                assert a._fh_waiting
+                a.did_wait=True
+                all_waiting.wait()
+                assert timer.wait(6)
+            else:time.sleep(.01)
+        for i,a in enumerate(peers):
+            a.cfg.update(stream_max_retries=0,unbounded_connection_retries=False)
+            a.save_transcript()
+            a._sleep=lambda t,a=a: wait(a,t)
+            a._send_request=lambda token,kind,i=i: dispatch(i,token,kind)
+        with patch.object(time,'time',lambda:moment[0]),ThreadPoolExecutor(3) as pool:
+            jobs=[pool.submit(a.call_model) for a in peers]
+            try:
+                all_waiting.wait()
+                assert ac.load(c)['service_pause']['until']==start+725
+                assert seen==[[0],[0],[0]]
+                moment[0]=start+725
+                timer.set()
+                assert probe.wait(5)
+                time.sleep(.10)
+                assert sum(map(len,seen))==4
+                release.set()
+                assert all(j.result(timeout=5)['model']=='ok' for j in jobs)
+                assert seen==[[0,725]]*3
+                assert not ac.load(c).get('service_pause') and not ac.load(c)['spent']
+            finally:
+                timer.set();release.set()
+                for a in peers:a.cancel()
+    conflicting_deadlines()
+    print('PASS simultaneous 403 / 429 / stream disconnect, longest pause, single recovery, three unique completions')
 
     # Both meters refresh between scans. The five-hour reset must not win
     # merely because it was listed before the earlier weekly reset.
