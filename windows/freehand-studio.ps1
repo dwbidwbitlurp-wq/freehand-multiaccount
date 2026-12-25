@@ -622,6 +622,8 @@ $script:studioStrings = @{
     'Недоступен' = 'Unavailable'
     'Временный сбой · ждём проверки' = 'Temporary error · awaiting check'
     'Устаревшие лимиты' = 'Outdated limits'
+    'Пауза в этом чате' = 'On hold for this chat'
+    'Без счётчика · по ответу API' = 'No meter · API response'
     'Без подтверждённых лимитов' = 'No verified limits'
     'Мало лимита · ждём проверки' = 'Low limits · awaiting check'
     'Готов' = 'Ready'
@@ -1223,7 +1225,7 @@ $featureWorker={
         }
         default{throw 'Неверная операция'}
     }
-    [pscustomobject]@{Global=(Call-LocalTool 'fh-auto-settings' 'get');Chats=(Call-LocalTool 'fh-auto-settings' 'chats').chats}
+    return (Call-LocalTool 'fh-auto-settings' 'snapshot')
 }
 function Start-StudioFeature([string]$Feature,[string]$Operation='get',[string]$Sid='',$Body=$null){
     if($script:featureJobs.ContainsKey($Feature)){return}
@@ -1486,7 +1488,8 @@ function Load-AutoDraft{
         $script:autoEnabled=if($fromGlobal){[bool]$global.enabled}else{$policy.mode -eq 'auto'}
         $script:autoConfirmed=$script:autoEnabled;$script:autoDirty=$false
         Set-AutoCombo $ui.AutoPriority ([string]$effective.priority)
-        Set-AutoCombo $ui.AutoInterval ([string]$effective.interval)
+        $script:autoSavedInterval=[string]$effective.interval
+        Set-AutoCombo $ui.AutoInterval $script:autoSavedInterval
         $selected=@{};foreach($entry in @($effective.order)){if($entry.n){$selected[[int]$entry.n]=$entry}}
         $byId=@{};foreach($r in @($global.rows)){if($r.n){$byId[[int]$r.n]=$r}}
         $ordered=@($effective.order|ForEach-Object{[int]$_.n})+@($global.rows|ForEach-Object{[int]$_.n});$seen=@{}
@@ -1497,8 +1500,10 @@ function Load-AutoDraft{
             $available=[bool]($r.key -and $r.available -ne $false)
             $chosen=$same -or ($available -and $fromGlobal -and $r.selected)
             $low=($null -ne $r.five_hour -and [double]$r.five_hour -le 5) -or ($null -ne $r.week -and [double]$r.week -lt 4) -or ($null -ne $r.left -and [double]$r.left -le 0)
-            $ready=[bool]($available -and $r.ready -eq $true -and $r.signal -and !$r.stale -and !$r.blocked -and !$low)
-            $status=if($r.status -eq 'disabled'){'Выключен'}elseif($r.status -eq 'mismatch'){'Аккаунт сменился'}elseif($r.status -eq 'duplicate'){'Повтор аккаунта'}elseif(!$available){'Недоступен'}elseif($r.blocked){'Временный сбой · ждём проверки'}elseif($r.stale){'Устаревшие лимиты'}elseif(!$r.signal -or $null -eq $r.left){'Без подтверждённых лимитов'}elseif($low){'Мало лимита · ждём проверки'}elseif($ready){'Готов'}else{'Ждём подтверждения'}
+            $paused=[bool]($script:autoTargetId -and $policy.paused_slots -contains $id)
+            $unmetered=$r.status -in 'unlinked','missing' -and !$r.blocked -and $null -eq $r.left
+            $ready=[bool](!$paused -and $available -and $r.ready -eq $true -and ($unmetered -or ($r.signal -and !$r.stale)) -and !$r.blocked -and !$low)
+            $status=if($r.status -eq 'disabled'){'Выключен'}elseif($r.status -eq 'mismatch'){'Аккаунт сменился'}elseif($r.status -eq 'duplicate'){'Повтор аккаунта'}elseif(!$available){'Недоступен'}elseif($r.blocked){'Временный сбой · ждём проверки'}elseif($paused){'Пауза в этом чате'}elseif($unmetered -and $ready){'Без счётчика · по ответу API'}elseif($r.stale){'Устаревшие лимиты'}elseif(!$r.signal -or $null -eq $r.left){'Без подтверждённых лимитов'}elseif($low){'Мало лимита · ждём проверки'}elseif($ready){'Готов'}else{'Ждём подтверждения'}
             $owner=[bool]($script:autoTargetId -and $policy.current -eq $id -and $chosen)
             [pscustomobject]@{
                 N=$id;Key=[string]$r.key;Label="#$id";StatusKey=$status;Status='';Resets=$r.resets;Owner=$owner;Ranks=$r.ranks
@@ -1538,6 +1543,12 @@ function Update-AutoForm{
     $ui.AutoReadout.Text=if(!$script:autoData){(Studio-Text 'Нет подтверждённых настроек')}elseif($interval -eq '0'){$(if($script:studioEnglish){"$c selected · single pass"}else{"$c выбрано · один проход"})}elseif($interval){$(if($script:studioEnglish){"$c selected · check every $interval min"}else{"$c выбрано · проверка каждые $interval мин"})}else{(Studio-Text 'Нет данных')}
     $ui.AutoPolicyHint.Visibility=if($script:autoTargetId){'Visible'}else{'Collapsed'}
     if($script:autoData){$ui.AutoReadout.Text+=$(if($script:studioEnglish){" · Ready: $readyCount"}else{" · Готово: $readyCount"})}
+    if($script:autoDirty -and $script:autoSavedInterval -and $interval -ne $script:autoSavedInterval){
+        $savedCaption=if($script:autoSavedInterval -eq '0'){
+            if($script:studioEnglish){'single pass'}else{'один проход'}
+        }elseif($script:studioEnglish){"$script:autoSavedInterval min"}else{"$script:autoSavedInterval мин"}
+        $ui.AutoReadout.Text+=$(if($script:studioEnglish){" · Saved: $savedCaption"}else{" · Сохранено: $savedCaption"})
+    }
     $ui.AutoSave.IsEnabled=[bool]($script:autoData -and !$busy -and $script:autoDirty -and (!$script:autoEnabled -or $c -gt 0 -or $interval -in '5','10'))
     $ui.AutoInherit.IsEnabled=[bool]($script:autoData -and !$busy -and $script:autoTargetId)
 }
@@ -1574,6 +1585,17 @@ $ui.AutoTargets.Add_SelectionChanged({
     Load-AutoDraft
 })
 $ui.AutoPower.Add_Click({$script:autoEnabled=!$script:autoEnabled;Mark-AutoDirty})
+# Scrolling the form over a focused, closed ComboBox must not change policy.
+foreach($combo in $ui.AutoInterval,$ui.AutoPriority,$ui.AutoTargets){
+    $combo.Add_PreviewMouseWheel({
+        if(!$this.IsDropDownOpen){
+            $_.Handled=$true
+            $wheel=[Windows.Input.MouseWheelEventArgs]::new($_.MouseDevice,$_.Timestamp,$_.Delta)
+            $wheel.RoutedEvent=[Windows.UIElement]::MouseWheelEvent
+            $this.Parent.RaiseEvent($wheel)
+        }
+    })
+}
 $ui.AutoInterval.Add_SelectionChanged({Mark-AutoDirty})
 $ui.AutoPriority.Add_SelectionChanged({
     if($script:autoPainting -or $ui.AutoPriority.SelectedIndex -lt 0){return}
