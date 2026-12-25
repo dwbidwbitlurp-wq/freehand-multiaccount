@@ -389,6 +389,117 @@ def run(home):
             ac._scan(active,waiting)
         assert sorted(checked_slots)==[2,3,4] and ac.load(active)['current'] in (2,3)
         assert ac.load(active)['holds']['1']['until']==deadline
+        # The Studio list and actual server chooser agree even when the
+        # stored order is different. Manual order is intentionally untouched.
+        cache(1,63,week=12); cache(2,100,week=1); cache(3,100,week=22); cache(4,48,week=80)
+        badge=make(0x1e1)
+        with patch.object(ac.settings,'read_defaults',return_value={'enabled':True}), \
+                patch.object(ac,'profile',side_effect=AssertionError('No meter reads for badge')):
+            assert ac.sidebar_auto(badge,cfg) and not ac.path(badge).exists()
+            ac.atomic(ac.path(badge),{'mode':'off','source':'chat'})
+            assert not ac.sidebar_auto(badge,cfg)
+            ac.atomic(ac.path(badge),{'mode':'auto','source':'chat'})
+            assert ac.sidebar_auto(badge,cfg) and not ac.sidebar_auto(badge,{**cfg,'gateway':'test'})
+        print('PASS sidebar Auto: global, explicit opt out, chat override, no meter or state writes')
+        ranked=get()['rows']
+        for mode,expected in [('auto',3),('five_hour',3),('week',4)]:
+            ordered=sorted(ranked,key=lambda r:r['ranks'][mode])
+            assert ordered[0]['n']==expected and ordered[-1]['n']==2
+            assert ac.next_reserve(dict(priority=mode,order=order),None)==expected
+        assert ac.next_reserve(dict(priority='manual',order=order),None)==1
+        # A stale Studio pane cannot silently overwrite a newer global draft.
+        rejected(lambda:pref.cli(['chat-set',active.name],dict(mode='off',order=order,
+                 version=ac.load(active)['version'],global_version='stale')))
+        print('PASS Studio ranks match runtime; manual order and global revision guard')
+
+        def delayed_recovery():
+            import subprocess
+            import copy
+            clock=[time.time()]
+            slow=make(0x1d0)
+            with patch.object(time,'time',side_effect=lambda:clock[0]):
+                for n in (1,2):cache(n,None,'pending')
+                st=ac.load(slow,eligible=True)
+                pref.cli(['chat-set',slow.name],dict(mode='auto',interval=5,priority='auto',
+                         order=order[:2],version=st['version']))
+                assert ac.waiting(ac.load(slow))
+                ag=fake_agent(slow,0x1d1)
+                ag.items[0]['content']=[{'type':'input_text','text':'hello'},
+                                        {'type':'input_image','image_url':'data:image/png;base64,AA=='}]
+                orig=copy.deepcopy(ag.items)
+                attempts=[]; rounds=[]; scans=[]
+                def send(token,kind):
+                    # No inference until fresh quota. Only the ephemeral resume note
+                    # may be added, never duplicated tools/messages or attachments.
+                    attempts.append(token)
+                    body=Responses().body(ag,True)['input']
+                    assert body[:-1]==[orig[0],*orig[2:]],body
+                    assert str(body).count(ac.RESUME_NOTE)==1
+                    return {'model':'server-snapshot','output':[]}
+                def probe(n,key):
+                    scans.append(n)
+                    if len(rounds)==1:
+                        clock[0]+=23
+                        raise subprocess.TimeoutExpired(['meter'],23)
+                    if len(rounds)==2:
+                        cache(n,None,'error');return
+                    if n==1:
+                        cache(n,None,'pending');return
+                    cache(n,100,week=23)
+                def scan(chat,snap):
+                    assert not attempts and len(rounds)<4
+                    rounds.append(snap['next_check'])
+                    clock[0]=max(clock[0],snap['next_check'])+1
+                    ac._scan(chat,snap)
+                ag._sleep=lambda *_:None;ag._send_request=send
+                with patch.object(ac,'schedule_scan',scan),patch.object(ac,'refresh',probe):
+                    ag.call_model()
+                assert attempts==['demo_2'] and scans==[1,2]*3, (attempts,scans)
+                assert rounds[1]-rounds[0]>=300 and rounds[2]-rounds[1]>=300
+                assert ag.items==[orig[0],*orig[2:]] and not ag._fh_waiting
+                # If only the first sample succeeded, but the second lookup
+                # was slow enough to expire it, revalidate the first once.
+                for n in (1,2):cache(n,None,'pending')
+                st=ac.step(slow)
+                assert ac.waiting(st)
+                def delayed(n,key):
+                    scans.append(n)
+                    if n==1:cache(n,91,week=50)
+                    else:
+                        clock[0]+=32
+                        raise subprocess.TimeoutExpired(['meter'],32)
+                clock[0]+=1
+                with patch.object(ac,'refresh',delayed):ac._scan(slow,st)
+                assert scans[-3:]==[1,2,1] and ac.load(slow)['current']==1
+                # Expiration between the scheduler and the very last preflight
+                # must re-enter the waiting loop, not end the live turn.
+                ag=fake_agent(slow,0x1d2);ag._sleep=lambda *_:None
+                ag._send_request=lambda token,kind: attempts.append(token) or {'model':'server-snapshot','output':[]}
+                real_step=ac.step; ticks=[]
+                def race(*args,**kw):
+                    result=real_step(*args,**kw)
+                    if not ticks:clock[0]+=25
+                    ticks.append(1)
+                    return result
+                def synced(chat,snap):
+                    assert len(attempts)==1
+                    clock[0]=max(clock[0],snap['next_check'])+1
+                    ac._scan(chat,snap)
+                with patch.object(ac,'step',race),patch.object(ac,'schedule_scan',synced),patch.object(ac,'refresh',probe):
+                    ag.call_model()
+                assert attempts==['demo_2','demo_2'] and len(ticks)>=3
+                # No waiting policy: do not infer and do not silently start a loop.
+                cache(1,None,'pending');cache(2,None,'error')
+                pref.cli(['chat-set',slow.name],dict(mode='auto',interval=0,priority='auto',
+                         order=order[:2],version=ac.load(slow)['version']))
+                assert not ac.waiting(ac.load(slow)) and not ac.load(slow)['current']
+                try:ag.call_model()
+                except ModelError:pass
+                else:raise AssertionError('one pass with no live readings dispatched')
+                assert len(attempts)==2
+        delayed_recovery()
+        for n in range(1,5):cache(n,80)
+        print('PASS timeout, absent meters, failed poll, recovery, expired batch and preflight; exact chat, attachment and completed tool pair; one pass')
         update(priority='week')
         assert ac.load(active)['holds']['1']['until']==deadline
         # Quick Off preserves the precise effective preferences and official

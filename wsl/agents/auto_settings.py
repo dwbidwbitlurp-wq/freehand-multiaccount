@@ -91,6 +91,17 @@ def with_rows(data):
         ready=bool(available and ac.pickable(p,{'n':n,'key':old['key'] if old else key,'verified_only':True}))
         rows.append({**(p or {}),'n':n,'key':old['key'] if old else key,'status':status,'ready':ready,
                      'blocked':not available or bool((p or {}).get('blocked')),'selected':bool(old) or (not data['version'] and data['all_profiles'] and available),'available':available,'unknown':False})
+    # Precompute numeric ranks once; WPF can switch columns without a second
+    # WSL request, and the same tie-breakers drive the live chooser.
+    now = time.time()
+    def sort_key(r, mode):
+        if not r['available'] or r['blocked']: return (3,)
+        if not r['ready'] and not ac.reserve_windows(r): return (1,)
+        return ac.priority(r, mode, now)
+    for mode in PRIORITIES:
+        if mode == 'manual': continue
+        for i, row in enumerate(sorted(rows, key=lambda r: sort_key(r, mode))):
+            row.setdefault('ranks', {})[mode] = i
     return {**{k:v for k,v in data.items() if not k.startswith('_')},'mode':'auto' if data['enabled'] else 'off','rows':rows}
 
 

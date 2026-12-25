@@ -35,14 +35,14 @@ To verify the overlay without using real profiles or credentials, create a dispo
 
 ```sh
 qa=$(mktemp -d)
-mkdir -p "$qa/home/.local/bin" "$qa/cache"
+mkdir -p "$qa/profile/.local/bin" "$qa/cache"
 UV_CACHE_DIR="$qa/cache" uv venv --python 3.12 "$qa/venv"
 UV_CACHE_DIR="$qa/cache" uv pip install --python "$qa/venv/bin/python" 'freehand-ai==0.1.5'
-ln -s "$qa/venv/bin/freehand" "$qa/home/.local/bin/freehand"
-qa_path="$qa/home/.local/bin:$PATH"
-env -i HOME="$qa/home" PATH="$qa_path" LANG=C.UTF-8 USER=demo SHELL=/bin/bash PYTHONDONTWRITEBYTECODE=1 sh tests/test_wsl_scripts.sh
+ln -s "$qa/venv/bin/freehand" "$qa/profile/.local/bin/freehand"
+qa_path="$qa/profile/.local/bin:$PATH"
+env -i HOME="$qa/profile" PATH="$qa_path" LANG=C.UTF-8 USER=demo SHELL=/bin/bash PYTHONDONTWRITEBYTECODE=1 sh tests/test_wsl_scripts.sh
 for test in limits reset reopen agents history auto_chat chat_choice worker_boundary studio seen_sync live_effort profile_boundary profile_control usage_stats pulse; do
-    env -i HOME="$qa/home" PATH="$qa_path" LANG=C.UTF-8 USER=demo SHELL=/bin/bash PYTHONDONTWRITEBYTECODE=1 \
+    env -i HOME="$qa/profile" PATH="$qa_path" LANG=C.UTF-8 USER=demo SHELL=/bin/bash PYTHONDONTWRITEBYTECODE=1 \
         "$qa/venv/bin/python" -B "tests/test_$test.py" || exit 1
 done
 ```

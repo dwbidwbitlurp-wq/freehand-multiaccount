@@ -205,6 +205,16 @@ window.addEventListener('load',async()=>{
         document.querySelectorAll('#log .say .foot time').length!==1)return;
     if(matchMedia('(hover: hover) and (pointer: fine)').matches &&
        [stamp.parentNode,q('#log .say .foot')].some(n=>getComputedStyle(n).opacity!=='0'))return;
+    const testRow={id:'fh-test-row',title:'Test',updated:0,busy:true,fhAutoWorking:true};
+    const testBadge=sessionRow(testRow,'');q('#sessions').append(testBadge);
+    const marked=testBadge.querySelector('.working.fh-auto-running');
+    if(!marked || marked.title!=='Авто · в работе'||getComputedStyle(marked,'::after').content==='none'||
+      sessionRow({...testRow,busy:false},'').querySelector('.fh-auto-running')||
+      sessionRow({...testRow,fhAutoWorking:false},'').querySelector('.fh-auto-running'))throw Error('Auto sidebar badge');
+    testBadge.remove();
+    const plain=sessionRow({...testRow,fhAutoWorking:false},'');q('#sessions').append(plain);
+    if(plain.querySelector('.working')?.title!=='working'||getComputedStyle(plain.querySelector('.working'),'::after').content!=='none')throw Error('Auto off must restore native dot');
+    plain.remove();
     const old=view.state;
     const running={...old,model:'gpt-6.3-astra',efforts:['low','medium','high','xhigh'],busy:true,
        reasoning_effort:'high',pending:{reasoning_effort:'xhigh'}};

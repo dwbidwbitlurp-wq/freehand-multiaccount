@@ -122,7 +122,7 @@ Studio uses Russian labels. Both interfaces use the same profiles and settings.
 
 ### Auto and usage statistics in Studio
 
-Open **Авто** in Studio. Choose common settings or a particular chat from the selector, adjust the power toggle and **Дополнительные настройки**, then click **Сохранить**. **Вернуть общие** restores inheritance. The **Статистика** tab refreshes the saved account readings about every five minutes while Studio is running; **Обновить** requests a refresh manually, subject to the per-account cooldown.
+Open **Авто** in Studio. Choose common settings or a particular chat from the selector, adjust the power toggle and **Приоритет и проверка лимитов**, then click **Сохранить**. **Вернуть общие** restores inheritance. The **Статистика** tab refreshes the saved account readings about every five minutes while Studio is running; **Обновить** requests a refresh manually, subject to the per-account cooldown.
 
 - [Open the interactive web Auto demo](https://freehand-auto-demo-251225.sizedforum16.chatgpt.site) or [download the offline HTML preview](docs/auto-preview.html) and open it locally. Both use the updated web component and built-in styles with synthetic data and a mock adapter. The [interactive Studio demo](https://freehand-auto-demo-251225.sizedforum16.chatgpt.site/studio.html) illustrates the Windows layout and controls but is an approximate browser-based mock, not native WPF. No account or provider connection is made by these previews.
 
@@ -135,6 +135,12 @@ Open **Авто** in Studio. Choose common settings or a particular chat from th
 - **Статистика** shows the sum of known account lifetime token counts, the number of distinct accounts observed and a 365-day heatmap. The activity streak uses confirmed activity across the stored history, not just the visible year; for a single account the current provider-reported streak can fill gaps when consistent with the confirmed records. Streaks across separate accounts are never added together. These are provider-reported [Codex account usage](https://developers.openai.com/codex/app-server#7-token-usage-chatgpt) statistics, not a bill, a Web ChatGPT-wide usage guarantee or an approximation derived from percentages. A supported Codex CLI and an existing, matching ChatGPT sign-in are required for refresh; missing counters, partial coverage and stale current-day readings are visibly distinguished, not counted as zero.
 - Completed readings are retained locally in `~/.local/share/fh-usage-stats/usage.sqlite3`, independently of slot numbers. Previously recorded usage survives profile disablement, reset or removal; if a blocked or disconnected provider account can no longer return data, its last known reading remains. An account that has never supplied usage cannot be measured retroactively from local files. The calendar uses provider dates in UTC and marks incomplete coverage; a more vivid day represents more known tokens.
 
+A teal ring marks running Auto chats in the sidebar. This respects both Studio defaults and per-chat overrides. Disabling Auto restores the native working dot.
+
+**Archives and sign-in.** Link limits through Codex for the same account to receive new readings. Clearing a slot retains past readings. Signing the same account back into a different slot updates its record rather than adding the old total again. Without a saved database the app cannot reconstruct readings from a lost login.
+
+[Auto settings](docs/studio-auto-advanced-demo.png) · [Usage and archive](docs/studio-stats-demo.png) — synthetic WPF examples.
+
 <details>
 <summary>Capture the updated UI with synthetic accounts</summary>
 
@@ -144,7 +150,7 @@ From the repository root on native Windows, run the isolated WPF Studio fixture:
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test_studio.ps1 -ScreenshotDir .\studio-demo-screenshots
 ```
 
-It captures `studio-profiles-demo.png`, `studio-auto-demo.png`, `studio-auto-advanced-demo.png` and `studio-stats-demo.png` from the real native window using a mock manager. No real accounts are needed. The new native screenshots have not been captured or verified on Windows for this branch; the Windows screenshots elsewhere in this README are historical.
+It captures `studio-profiles-demo.png`, `studio-auto-demo.png`, `studio-auto-advanced-demo.png` and `studio-stats-demo.png` from the real native window using a mock manager. No real accounts are needed.
 
 For an updated actual web-dialog screenshot, run the headless browser fixture from an isolated Freehand 0.1.5 environment with Chromium installed. Choose a new, not-yet-existing PNG filename in an existing directory:
 

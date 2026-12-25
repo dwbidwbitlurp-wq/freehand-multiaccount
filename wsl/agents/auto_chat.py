@@ -75,6 +75,19 @@ def _raw_load(chat):
         return {}
 
 
+def sidebar_auto(chat, cfg):
+    """A read-only badge: never reconcile accounts or modify a waiting chat."""
+    try:
+        if not supported(cfg):
+            return False
+        state = _raw_load(chat)
+        if state and state.get('source') != 'global':
+            return state.get('mode') == 'auto'
+        return settings.read_defaults()['enabled']
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def enabled_slot(n):
     # Older installs have no helper. Existing slots remain enabled unless
     # explicitly marked; unreadable/unsafe states must not dispatch.
@@ -836,8 +849,8 @@ def refresh(n, key):
             regular_lock(folder / ".fh-auto-check") as stamp,
         ):
             _refresh_locked(n, key, api, folder, menu, stamp)
-    except (OSError, ValueError):
-        # An unsafe lock or damaged local timestamp is not a quota signal.
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # A timed-out meter, unsafe lock or damaged local timestamp is not a quota signal.
         return
 
 
@@ -1033,11 +1046,26 @@ def _scan(chat, snapshot):
                 results = list(pool.map(check, entries))
         else:
             results = list(map(check, entries))
-        for p in results:
+        # A long batch can outlive the 20s freshness window. Never admit a
+        # stale first result just because the last meter timed out. Prefer a
+        # still-current result; if all expired, revalidate the best once.
+        expired = []
+        now = time.time()
+        for entry, p in zip(entries, results):
+            if p and entry.get('verified_only') and now - p['checked'] >= 2 * EVERY:
+                expired.append((entry, p))
+                continue
             if p:
                 if p["signal"]:
                     checked[p["n"]] = p
                 ready.append(p["n"])
+        if not ready and expired:
+            ordering = snapshot.get('priority', 'auto')
+            entry, _ = min(expired, key=lambda pair: priority(pair[1], ordering, now))
+            fresh = check(entry)
+            if fresh:
+                checked[fresh['n']] = fresh
+                ready.append(fresh['n'])
         with edit(chat) as st:
             if not _unchanged(snapshot, st):
                 return
@@ -1698,6 +1726,15 @@ def attach(agent, chat):
                         or (target.get('verified_only') and not pickable(p,target,entering=False))
                         or not supported(agent.cfg)
                     ):
+                        # A meter can expire between step() and the final
+                        # preflight. No inference has started; let the shared
+                        # scanner revalidate instead of killing the live turn.
+                        if (target and target.get('verified_only') and st.get('interval')
+                                and not st.get('service_pause') and supported(agent.cfg)):
+                            target = None
+                            step(chat, failed=n, version=version, generation=generation,
+                                 failure='unknown')
+                            continue
                         raise ModelError(
                             0,
                             f"Проверьте вход и доступ профиля #{n}. Запрос не отправлен.",
