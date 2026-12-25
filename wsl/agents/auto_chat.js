@@ -46,7 +46,7 @@ function fhRenderAuto(event){
   const when=(s?.busy||s?.elsewhere)?fhQuotaDate(r.next_check):'';
   const label=active?(current?`#${current}${r.warm?' → #'+r.warm:''}`:when?'ждём '+when:r.next_check?'включено':'пауза'):known?'Авто':failed?'Авто · сбой':'Авто · …';
   const pause=r.service_pause;
-  const detail=!known?label:active&&pause&&!live?(pause.until*1000>Date.now()?'повтор '+fhQuotaDate(pause.until):`повтор #${pause.slot}`):split?`Окно #${local} · ${live?'API':'Далее'} #${live||current}`:label;
+  const detail=!known?label:active&&pause?.plan_limit&&!live&&pause.until*1000>Date.now()?`Лимит #${pause.slot} · ${fhQuotaDate(pause.until)}`:active&&pause&&!live?(pause.until*1000>Date.now()?'повтор '+fhQuotaDate(pause.until):`повтор #${pause.slot}`):split?`Окно #${local} · ${live?'API':'Далее'} #${live||current}`:label;
   const content=(active?'Авто · ':'')+detail;
   if(b.textContent!==content){
     if(active)b.replaceChildren(el('span','fh-auto-glow','Авто'),document.createTextNode(' · '+detail));
@@ -325,8 +325,10 @@ const fhChooseRoute=guard(async ()=>{
       const invalid=(!available(main)&&!retained(main))||!original||
         (active&&(state.current||state.primary)&&(!original.selected||!main.data.selected));
       const pause=state.service_pause;
+      const planWait=active&&pause?.plan_limit&&pause.until*1000>Date.now();
       const message=conflict?'Настройки изменились в другом окне. Откройте «Авто» заново.':
         !state.supported?'Нужен вход в ChatGPT через Freehand.':invalid?'Проверьте вход в основной профиль.':
+        planWait?`Лимит Subscription Sharing · #${pause.slot}. Повтор на том же аккаунте в ${fhQuotaDate(pause.until)}. Это время проверки, не гарантированный сброс.`:
         pause?(!active?'Сохранена пауза сервиса':pause.until*1000>Date.now()?`Пауза сервиса${pause.status>=400?' · '+pause.status:''} · повтор через #${pause.slot} в ${fhQuotaDate(pause.until)}`:`Возобновляем через #${pause.slot}…`):
         idleWait?'Проверим очередь при следующем запросе.':
         state.next_check?'Ожидание лимитов · следующая проверка '+fhQuotaDate(state.next_check):
@@ -337,6 +339,7 @@ const fhChooseRoute=guard(async ()=>{
         !state.supported?'Недоступно для этого подключения':
         invalid&&!active?'Нет доступного основного профиля':
         dirty?'Изменения не сохранены':
+        planWait?`Лимит #${pause.slot} · повтор в ${fhQuotaDate(pause.until)}`:
         active&&pause?'Пауза сервиса'+(pause.until*1000>Date.now()?' · '+fhQuotaDate(pause.until):''):
         idleWait?'Проверим очередь при следующем запросе.':
         active&&state.next_check?'Ожидание · '+(fhQuotaDate(state.next_check)||'проверка'):

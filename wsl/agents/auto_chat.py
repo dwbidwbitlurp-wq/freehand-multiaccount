@@ -18,7 +18,7 @@ from pathlib import Path
 import auto_settings as settings
 from shared import atomic, read, shared, slot, slot_home, slots
 from freehand.runtime import auth
-from freehand.runtime.agent import ModelError, plan_signs, NON_RETRYABLE_CODES
+from freehand.runtime.agent import ModelError, plan_signs, NON_RETRYABLE_CODES, USAGE_LIMIT_CODE
 from freehand.runtime.providers import HTTPStatusError, StreamFailure
 
 PREFETCH, SWITCH, EVERY = 10, 5, 10
@@ -1523,9 +1523,17 @@ def _paused(st):
     return bool(pause and pause["until"] > time.time())
 
 
+def _plan_limit(exc):
+    # Freehand's ChatGPT plan limit is scoped to the subscription, not a
+    # generic per-slot quota. Wait on this identity, never rotate on this code.
+    return exc.status in (200, 429) and exc.code == USAGE_LIMIT_CODE
+
+
 def _hard_denial(exc):
     # A hard policy, sharing, access or billing rejection stays hard regardless
     # of its HTTP status (in particular 401, 429 or an upstream 502).
+    if _plan_limit(exc):
+        return False
     return exc.code in NON_RETRYABLE_CODES - QUOTA or exc.code in {
         "subscription_sharing_usage_limit_exceeded",
         "policy_violation",
@@ -1547,7 +1555,7 @@ def _service_error(exc, hint):
     if _hard_denial(exc) or exc.code in QUOTA:
         return False
     return (
-        exc.status in (403, 408, 429, 500)
+        _plan_limit(exc) or exc.status in (403, 408, 429, 500)
         or (exc.status in (502, 503, 504) and hint > time.time())
         # Freehand wraps a lost stream or failed name lookup in a status-0
         # ModelError after native retries. These are not quota failures. Never
@@ -1582,6 +1590,8 @@ def _pause_service(chat, snapshot, exc, hint):
         until = max(now + delay, hint, official_reset(exc) or 0, prev.get("until", 0))
         st["service_pause"] = dict(slot=st["current"], status=exc.status, until=until,
                                    key=next((e["key"] for e in st["order"] if e["n"]==st["current"]),None))
+        if _plan_limit(exc) or prev.get('plan_limit'):
+            st['service_pause']['plan_limit'] = True
     return True
 
 

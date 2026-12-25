@@ -322,9 +322,60 @@ with (
             "PASS: WebSocket quota exhaustion on #7 continued via #2, rendered and saved once in original #4 chat without opening Chrome."
         )
 
-        # A policy denial is not interchangeable with exhausted quota. Use a
-        # fresh chat, the same authorized-looking synthetic queue and a distinct
-        # service error: it must not dispatch a second request to another slot.
+        # Exact ChatGPT plan-limit code, not the generic per-profile code.
+        # A plan rejection stays on the same identity; the first real pending
+        # request, not the browser, resumes it when the wait expires.
+        from freehand.runtime.agent import USAGE_LIMIT_CODE
+        from threading import Event
+        c.closed = True
+        c = hub.create(work)
+        a = c.agent
+        a.steerable = True
+        events.clear()
+        c.listeners.append(events.append)
+        trace.clear()
+        quota_code = USAGE_LIMIT_CODE
+        ac.atomic(ac.path(c.dir),dict(mode='auto', current=7, interval=5,
+            order=[dict(n=i,key=ac.identity(i)[0],unknown=True) for i in [7,2]],
+            spent=[],warm=None,version='plan-limit'))
+        wake = Event()
+        waiting = Event()
+        class PlanSocket(QuotaSocket):
+            def send_json(self, body):
+                if not trace:
+                    return super().send_json(body)
+                assert self.headers['Authorization']=='Bearer fake_7'
+                assert ac.RESUME_NOTE not in str(body['input'])
+                trace.append(7)
+                self.events=iter([{'type':'response.created','response':{'id':'plan-resumed'}},
+                    {'type':'response.output_text.delta','delta':'PLAN_OK'},
+                    {'type':'response.output_item.done','output_index':0,'item':{'type':'message','role':'assistant','content':[{'type':'output_text','text':'PLAN_OK'}]}},
+                    {'type':'response.completed','response':{'status':'completed','output':[{'type':'message','role':'assistant','content':[{'type':'output_text','text':'PLAN_OK'}]}],'usage':{}}}])
+        def sleep_until_reset(delay):
+            waiting.set()
+            assert wake.wait(12)
+        a._sleep = sleep_until_reset
+        with (patch.object(providers._wsclient(), 'WebSocket', PlanSocket),
+              patch('subprocess.Popen', side_effect=no_browser),
+              patch('webbrowser.open', side_effect=AssertionError('unexpected browser launch'))):
+            assert c.send('TEST_PLAN_WAIT')=='started'
+            try:
+                assert waiting.wait(5), (trace,a.meta.get('status'))
+                st=ac.load(c.dir)
+                assert c.busy and trace==[7] and st['current']==7 and not st['spent']
+                assert st['service_pause']['plan_limit'] and st['service_pause']['until']>time.time()+275
+                with ac.edit(c.dir) as live:
+                    live['service_pause']=dict(live['service_pause'],until=time.time()-1)
+                assert ac.load(c.dir)['service_pause']['until']<time.time()
+            finally:
+                wake.set()
+                c.worker.join(12)
+            assert not c.busy and not c.worker.is_alive()
+            assert trace==[7,7] and str(a.items).count('PLAN_OK')==1
+            assert 'service_pause' not in ac.load(c.dir)
+        print('PASS: native plan limit: wait without opening browser; resume once on the same account.')
+
+        # In single-pass mode do not retry or move to another subscription.
         c.closed = True
         c = hub.create(work)
         a = c.agent
@@ -357,7 +408,7 @@ with (
             assert c.agent.meta.get("status") in ("error", "stopped_usage_limit")
             assert "IN_PLACE_OK" not in str(a.items) and "IN_PLACE_OK" not in str(events)
             assert ac.load(c.dir).get("current") != 2
-        print("PASS: explicit sharing-policy denial stops without dispatching to another profile.")
+        print("PASS: single pass stops at plan limit without dispatching to another profile.")
     finally:
         c.busy = False
         c.closed = True
