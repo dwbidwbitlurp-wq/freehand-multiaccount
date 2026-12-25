@@ -1051,6 +1051,12 @@ def run(home):
                 assert a.call_model()['model']=='ok'
                 assert sent==[('demo_3',0),('demo_3',seconds)],sent
             assert not getattr(a,'_fh_waiting',False) and not ac.load(c).get('service_pause')
+    from freehand.runtime.agent import USAGE_LIMIT_CODE
+    plan_body=json.dumps({'type':'error','error':{'code':USAGE_LIMIT_CODE,'type':'invalid_request_error'}})
+    reconnect_case(0xefa0,StreamFailure(USAGE_LIMIT_CODE,plan_body,720),720)
+    reconnect_case(0xefa2,HTTPStatusError(429,plan_body),300)
+    reconnect_case(0xefa4,StreamFailure(USAGE_LIMIT_CODE,plan_body),partial=True)
+    reconnect_case(0xefa6,StreamFailure(USAGE_LIMIT_CODE,plan_body),enabled=False)
     reconnect_case(0xeee0,StreamInterrupted())
     reconnect_case(0xeee2,urllib.error.URLError(socket.gaierror(-3,'temporary DNS failure')))
     reconnect_case(0xeee4,urllib.error.URLError(ConnectionRefusedError()))

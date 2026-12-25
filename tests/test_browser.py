@@ -409,6 +409,9 @@ window.addEventListener('load',async()=>{
     window.dispatchEvent(new Event('freehand-state'));
     const warning=q('.fh-route-warning');
     if(warning.hidden||!warning.textContent.includes('403')||!q('#fh-auto').textContent.includes('повтор')||!q('.fh-now').hidden)throw Error('wrong service wait state');
+    view.state.fh_auto={...view.state.fh_auto,service_pause:{slot:2,status:429,plan_limit:true,until:Date.now()/1000+300}};
+    window.dispatchEvent(new Event('freehand-state'));
+    if(warning.hidden||!warning.textContent.includes('Subscription Sharing')||!q('#fh-auto').textContent.includes('Лимит #2')||!q('.fh-now').hidden)throw Error('wrong plan wait state');
     view.state.fh_auto={...view.state.fh_auto,service_pause:null};
     window.dispatchEvent(new Event('freehand-state'));
     if(q('#fh-auto').textContent.includes('повтор'))throw Error('stale service pause');
