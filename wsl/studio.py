@@ -192,6 +192,59 @@ def install_live_effort():
         return size(c)
 
     Controller.__init__, Controller.state, Controller._journal_size = start, snapshot, check
+    return remote
+
+
+def install_meter(server, remote_wire):
+    import os, sys, runpy
+    from functools import lru_cache
+    original = server.Handler.post
+
+    @lru_cache(maxsize=1)
+    def cache_reader():
+        return runpy.run_path(str(Path.home()/'.local/bin/fh-slots-json'))['read_cached_limits']
+
+    def meter(hub, sid):
+        home = int(os.environ.get('FH_SLOT', '0'))
+        if not 1 <= home <= 500:
+            return {}
+        target, expected = home, None
+        controller = hub.controllers.get(sid) if isinstance(sid, str) else None
+        auto = sys.modules.get('auto_chat')
+        if controller and auto and auto.shared(controller.dir) and auto.supported(controller.agent.cfg):
+            st = auto._raw_load(controller.dir)
+            if st.get('mode') == 'auto':
+                wire = (controller._studio_wire if controller.busy else remote_wire(controller)) or {}
+                target = (wire.get('api_slot') if wire.get('live') else None) or st.get('current')
+                expected = next((e.get('key') for e in st.get('order',[]) if e.get('n')==target),None)
+                if not expected:
+                    return {}
+        if type(target) is not int or not 1 <= target <= 500:
+            return {}
+        response = dict(slot=target,plan='#'+str(target),state='missing',windows=[])
+        if auto:
+            p = auto.profile(target)
+            if (not p or (expected and p.get('key') != expected) or p.get('status')!='ok'
+                    or p.get('stale') or (expected and not p.get('signal'))):
+                return response
+            windows=[(mins,p.get(k),p.get('resets',{}).get(k)) for mins,k in [(300,'five_hour'),(10080,'week')]]
+        else:
+            folder = Path.home()/f'.freehand-{home}'
+            if folder.is_symlink():return response
+            row = cache_reader()(folder)
+            if row.get('state')!='ok' or row.get('stale'):return response
+            windows=[(w.get('minutes'),w.get('remaining_percent'),w.get('resets_at')) for w in row.get('windows',[])]
+        response['windows'] = [dict(minutes=m,used_percent=100-x,resets_at=r) for m,x,r in windows
+                               if m in (300,10080) and isinstance(x,(int,float)) and 0<=x<=100]
+        if response['windows']:response['state']='ok'
+        return response
+
+    def post(handler,parts,data):
+        if parts==['api','fh-plan-cache']:
+            try:return meter(handler.hub,data.get('id'))
+            except (OSError,ValueError,TypeError,AttributeError,KeyError):return {}
+        return original(handler,parts,data)
+    server.Handler.post=post
 
 
 def install():
@@ -240,39 +293,51 @@ def install():
           v => { change("winter", v); open("appearance"); })),
 ''' + anchor)
 
-    # Reuse the plan reader (GET, fresh=1 bypasses its 60s cache). The timer
-    # exists only for a plan that actually returned quota windows.
+    # Only local, identity-checked readings, never a provider request on hover.
     script = replace(script, b'async function drawService(', b'function drawModel() {', b'''
 let studioQuotaTimer;
-async function drawService(name, fresh = false) {
-  const changed = name !== serviceLimits.name;
-  if (changed) {
+function meterKey(){
+  const s=view.state, a=s?.fh_auto, wire=s?.studio_wire;
+  return JSON.stringify([view.session,a?.mode,a?.current,(s?.busy||s?.elsewhere)&&wire?.live?wire.api_slot:null]);
+}
+function redrawMeter(){
+  if(serviceLimits.name==='ChatGPT plan') void drawService(serviceLimits.name);
+}
+async function drawService(name) {
+  const key=name==='ChatGPT plan'?meterKey():name;
+  const changed=serviceLimits.key!==key;
+  if(changed){
     clearTimeout(studioQuotaTimer);
-    Object.assign(serviceLimits, { name, item: null, at: 0 });
-  }
-  paintService();
-  if (!name || serviceLimits.asking || !(changed || (fresh && Date.now() - serviceLimits.at >= 30000))) return;
-  clearTimeout(studioQuotaTimer);
-  serviceLimits.asking = true;
-  serviceLimits.at = Date.now();
-  try {
-    const found = await api("/api/workbench/limits" + (fresh ? "?fresh=1" : ""));
-    if (name !== serviceLimits.name) return;
-    serviceLimits.item = (found.items || []).find(item => item.service === name) || null;
+    Object.assign(serviceLimits,{name,key,item:null,at:0,drawn:''});
     paintService();
-  } catch { /* retain the last confirmed value across a connection hiccup */ }
+  }
+  if(name!=='ChatGPT plan'||document.hidden||serviceLimits.asking)return;
+  const later=()=>{clearTimeout(studioQuotaTimer);studioQuotaTimer=setTimeout(redrawMeter,Math.max(1,10000-(Date.now()-serviceLimits.at)));};
+  if(!changed&&Date.now()-serviceLimits.at<10000){later();return;}
+  serviceLimits.asking=true;
+  serviceLimits.at=Date.now();
+  try {
+    const found=await api('/api/fh-plan-cache',{id:view.session||null});
+    if(serviceLimits.key===key)serviceLimits.item=found;
+  } catch { if(serviceLimits.key===key)serviceLimits.item=null; }
   finally {
-    serviceLimits.asking = false;
-    const {name: current, item, at} = serviceLimits;
-    if (name !== current) {
-      if (current) void drawService(current, true);
-    } else if (name === "ChatGPT plan" && item?.state === "ok" && item.windows?.length) {
-      studioQuotaTimer = setTimeout(() => drawService(name, true), Math.max(1000, 30000 - (Date.now() - at)));
-    }
+    serviceLimits.asking=false;
+    if(key!==serviceLimits.key||meterKey()!==key){redrawMeter();}
+    else {paintService();if(!document.hidden)later();}
   }
 }
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(studioQuotaTimer);else redrawMeter();});
+window.addEventListener('freehand-state',redrawMeter);
 
 ''')
+    script = script.replace(b'[name, windows.map(left)]',b'[name,item?.slot,windows.map(left)]')
+    script = script.replace(b'if (first) node.prepend(ring(left(first)));', b'''if(first){
+      const mark=ring(left(first));mark.dataset.slot=item.slot;
+      mark.setAttribute('aria-label',`#${item.slot}: ${left(first)}%`);node.prepend(mark);
+    }else if(name==='ChatGPT plan'){
+      const mark=el('span','quota-ring');mark.style.cssText='opacity:.42;background:currentColor';
+      node.title=(item?.slot?'#'+item.slot+' - ':'')+'No current reading';node.prepend(mark);
+    }''')
     # Keep the two status messages, not the always-on keyboard cheat sheet.
     script = replace(script, b'  const left = stopping ?', b'\n}', b'''  const left = stopping ? "Stopping..."
     : !busy && view.state?.elsewhere ? "Working in another Freehand window or terminal: followed here as it goes" : "";
@@ -326,15 +391,21 @@ if (String(view.next?.reasoning_effort).startsWith("persistent")) {
   if (ev.type === "studio_wire") {
     if (!view.replaying && ev.id === view.session && view.state?.id === ev.id) {
       view.state.studio_wire = ev.wire;
-      studioPaintWire();
+      studioPaintWire();redrawMeter();
       if (typeof fhRenderAuto === 'function') fhRenderAuto();
     }
     return;
   }''')
     install_persistent()
-    install_live_effort()
+    remote_wire = install_live_effort()
+    install_meter(server, remote_wire)
     files['/'] = (page, html_type)
     files['/app.js'] = (script, js_type)
     files['/workbench.js'] = (workbench, wb_type)
     files['/panels.css'] = (panels + b'\n' + css, css_type)
+    # In Isolated mode no agent extension is loaded to finish the UI.
+    import os, runpy
+    languages = Path(__file__).with_name('web_language.py')
+    if os.getenv('FH_CHAT_MODE') not in ('Agents','Shared') and languages.is_file():
+        runpy.run_path(str(languages))['localize'](server)
     server._fh_studio = True

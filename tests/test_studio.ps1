@@ -26,9 +26,14 @@ param($ConfigPath,[switch]$LibraryOnly)
 if (!$LibraryOnly -or !$ConfigPath) { throw 'Library required' }
 $script:CfgFile=$ConfigPath
 $script:Cfg=@{default_mode='smart';slot_count=12}
+if ($ConfigPath -like '*.en.json') { $script:Cfg.ui_language='en' }
 $script:SlotCount=12
 $script:RecheckServersAt=[datetime]::MaxValue
 $script:StartingSlots=@{}; $script:StartingServers=@{}
+function Set-FhLanguage([ValidateSet('ru','en')]$Language) {
+    $script:Cfg.ui_language=$Language
+    Save-Config $script:CfgFile $script:Cfg
+}
 function Get-ProfileWindows { @{2=$true} }
 function Get-SlotsState {
     param($Count,[switch]$CacheOnly)
@@ -65,6 +70,14 @@ function Open-Slot { param($Slot,$Mode,$AlreadyRunning,$SignedIn) "mock $Slot $M
     $marker = '[void]$win.ShowDialog()'
     if (!$source.Contains($marker)) { throw 'Missing dialog marker' }
     $probe = @'
+if ($script:Cfg.ui_language -eq 'en') {
+    if ($ui.BlankTitle.Text -ne 'Loading profiles…' -or $ui.TabStats.Content -ne 'Statistics' -or $ui.ThemeName.Text -ne 'Dark') {throw 'English startup'}
+    $exampleRow = New-StudioRow ([pscustomobject]@{Email='Имя@example.com';SignedIn=$true;Limits=@{state='error';detail='timeout'}})
+    if ($exampleRow.Account -cne 'Имя@example.com' -or $exampleRow.Message -notmatch 'timed out.*F5') {throw 'English limits error or user data'}
+    $win.Close()
+    Write-Output 'OK: English startup and limits error'
+    return
+}
 $win.ShowActivated=$false; $win.ShowInTaskbar=$false; $win.Opacity=0
 $script:statsNext=$script:autoNext=[datetime]::MaxValue
 if ($ui.BlankTitle.Text -ne 'Загружаем профили…' -or $ui.Found.Text -or $ui.NewSlot.IsEnabled) { throw 'False empty state before first frame' }
@@ -103,7 +116,7 @@ try {
     }
     # Render the actual WPF client visual, not a hand-drawn reconstruction.
     # A VisualBrush captures the native layout without the OS-specific title bar.
-    function Save-FixtureScreenshot([string]$Name) {
+    function Capture-Fixture([string]$Name) {
         if (!$script:FixtureCaptureDir) { return }
         $priorOpacity=$win.Opacity
         $win.Opacity=1
@@ -132,6 +145,15 @@ try {
             Write-Output "Synthetic WPF client capture: $file"
         } finally {$win.Opacity=$priorOpacity}
     }
+    function Save-FixtureScreenshot([string]$Name) {
+        if (!$script:FixtureCaptureDir) { return }
+        Capture-Fixture $Name
+        Press $ui.LanguageSwitch
+        try {
+            if($Name -eq 'studio-stats-demo.png'){Show-Stats $example}
+            Capture-Fixture ('en-'+$Name)
+        } finally {Press $ui.LanguageSwitch}
+    }
     # Actual WPF layout on synthetic data only, without provider or WSL requests.
     $slots[0] | Add-Member NoteProperty Disabled $true -Force
     $slots[0] | Add-Member NoteProperty SubscriptionExpiresAt $null -Force
@@ -151,6 +173,9 @@ try {
         }
         Show-StudioRows -Rebuild
         Save-FixtureScreenshot 'studio-profiles-demo.png'
+        $slots[2].Limits=@{state='denied'};$slots[3].Limits=@{state='banned'};$slots[4].Limits=@{state='subscription_expired'}
+        Show-StudioRows -Rebuild
+        Save-FixtureScreenshot 'studio-status.png'
         for($i=0;$i -lt $slots.Count;$i++){$slots[$i].Limits=$savedLimits[$i]}
         $slots[1].WindowState=$slotTwoWindow
         $slots[1].SubscriptionExpiresAt=$null
@@ -242,6 +267,16 @@ try {
     $win.UpdateLayout()
     if ($ui.Options.Visibility -ne 'Visible' -or $ui.Main.IsEnabled -or !$ui.Apply.IsVisible -or !$ui.StopAll.IsVisible -or !$ui.Terminal.IsVisible) { throw 'Settings not accessible' }
     if ($ui.StopAll.TranslatePoint([Windows.Point]::new(0,0),$win.Content).Y + $ui.StopAll.ActualHeight -gt $win.Content.ActualHeight) { throw 'Settings do not fit' }
+    $activeRefresh=$refreshProc
+    Press $ui.LanguageSwitch
+    $win.UpdateLayout()
+    if ($saved.ui_language -ne 'en' -or $ui.TabProfiles.Content -ne 'Profiles' -or $ui.Heading.Text -ne 'All profiles' -or $ui.Settings.ToolTip -ne 'Settings and actions' -or $ui.Mode.ContextMenu.Items[0].Header -ne 'Smart mode') {throw 'English settings or resources'}
+    if ($refreshProc -ne $activeRefresh -or $ui.Refresh.ToolTip -ne 'Refreshing limits…' -or $rows[0].Account -ne 'demo1@example.com' -or $rows[0].Status -ne 'Closed' -or $rows[0].Five.Tip -notmatch '55% left' -or $rowMenu.Items[0].Header -ne 'Open profile') {throw 'English profile row or refresh state'}
+    if ($ui.StatsKnown.Text -notmatch '3 of 4' -or $ui.StatsToday.Text -notmatch '0 tokens' -or $ui.StatsHeatmap.Children[0].ToolTip -notmatch 'no data' -or $ui.StatsFootnote.ToolTip -notmatch 'Link limits') {throw 'English stats'}
+    if ($ui.AutoTargets.SelectedItem.Label -ne 'Другой тестовый чат · global' -or $ui.AutoReadout.Text -notmatch '1 selected' -or $autoRows[0].Status -ne 'Ready' -or $ui.AutoInterval.SelectedItem.Tag -ne '10' -or $ui.AutoPriority.Items[0].Content -ne 'Automatic priority') {throw 'English auto settings or chat data'}
+    Press $ui.LanguageSwitch
+    if ($saved.ui_language -ne 'ru' -or $ui.TabProfiles.Content -ne 'Профили' -or $rows[0].Status -ne 'Закрыто' -or $autoRows[0].Status -ne 'Готов' -or $ui.StatsToday.Text -notmatch '0 токенов') {throw 'Switch back to Russian'}
+    Write-Output 'OK: English and Russian Studio resources, profiles, auto and stats'
     Press $ui.Theme
     if ($script:saved.studio_theme -ne 'light' -or $win.Background.ToString() -ne '#FFF7F8FA' -or $rows[0].AccountColor.ToString() -ne '#FF202633') { throw 'Light theme' }
     Press $ui.Theme
@@ -418,6 +453,7 @@ try {
     $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($capture))
     $setup="`$script:FixtureCaptureDir=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$encoded'))"
     Set-Content $copy ($source.Replace($marker,"`n$setup`n$probe`n")) -Encoding UTF8
+    & $copy -ConfigPath (Join-Path $dir 'demo.en.json')
     & $copy -ConfigPath (Join-Path $dir 'demo.json')
     'OK: Studio WPF (isolated)'
 } finally { Remove-Item -LiteralPath $dir -Recurse -Force }

@@ -28,6 +28,7 @@ function fhMarkAutoFailure(sid){
   fhAutoFailureSid=sid;fhAutoFailureStamp=JSON.stringify(view.state?.fh_auto);
 }
 function fhRenderAuto(event){
+  if(typeof redrawMeter==='function')redrawMeter();
   if(event?.type==='freehand-state'&&fhAutoFailureSid===view.session&&
       JSON.stringify(view.state?.fh_auto)!==fhAutoFailureStamp)fhAutoFailureSid=null;
   const b=document.getElementById('fh-auto');if(!b)return;

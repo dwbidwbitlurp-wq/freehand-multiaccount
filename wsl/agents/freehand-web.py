@@ -304,6 +304,10 @@ def web(pending, common):
             print("FH Menu: using local read markers:", err, file=sys.stderr)
 
 
+    import web_language
+    web_language.localize(server)
+
+
 def enable(browser=True):
     import shared
 

@@ -18,6 +18,7 @@ FILES = (
     "auto_settings.py",
     "fh-auto-settings",
     "auto_chat.js",
+    "web_language.py",
     "helper_choice.py",
     "freehand-web.py",
     "fast_history.py",
