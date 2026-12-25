@@ -53,29 +53,27 @@ const setTimeout = (fn, ms) => { assert(!alarm); alarm = {fn, ms}; return alarm;
 const clearTimeout = id => { if (alarm === id) alarm = null; };
 const serviceLimits = {name: null};
 const paintService = () => {};
-const plan = 'ChatGPT plan', item = {service:plan,state:'ok',windows:[{used_percent:25}]};
-const api = async url => { calls.push(url); return {items:[item]}; };
+const plan = 'ChatGPT plan', item = {slot:2,state:'ok',windows:[{used_percent:25}]};
+const view={session:'a',state:{}},window={addEventListener(){}},document={hidden:false,addEventListener(){}};
+let hold;
+const api = async (url,data) => {assert.equal(url,'/api/fh-plan-cache');calls.push(data.id);return hold || item};
 (async () => {
-  await drawService('OpenAI API');
-  assert(!alarm);
-  await drawService(plan);
-  assert.equal(alarm.ms, 30000);
-  now += 29999;
-  await drawService(plan, true);
-  assert.equal(calls.length, 2);
-  now++;
-  await Promise.all([alarm.fn(), drawService(plan, true)]);
-  assert.deepEqual(calls.slice(2), ['/api/workbench/limits?fresh=1']);
-  assert.equal(alarm.ms, 30000);
-  await drawService('');
-  assert(!alarm);
-  item.state = 'signed_out';
-  await drawService(plan);
-  assert(!alarm);
+  await drawService('OpenAI API');assert(!alarm);assert.equal(calls.length,0);
+  await drawService(plan);assert.equal(alarm.ms, 10000);
+  now+=9999;await drawService(plan,true);assert.equal(calls.length,1);
+  now++;await Promise.all([alarm.fn(),drawService(plan,true)]);assert.equal(calls.length,2);
+  assert.equal(alarm.ms,10000);
+  let release;hold=new Promise(r=>release=r);now+=10000;
+  const delayed=drawService(plan);view.session='b';await drawService(plan);
+  assert.equal(serviceLimits.item,null);hold=null;release({slot:9});await delayed;
+  await new Promise(r=>setImmediate(r));assert.equal(serviceLimits.item.slot,2);assert.equal(calls.at(-1),'b');
+  await drawService('');assert(!alarm);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """
-        subprocess.run([node, '-'], input=quota + checks.encode(), check=True, timeout=10)
-        print('PASS: ChatGPT plan 30s clock, cache bypass, no overlap, stop on switch/sign-out.')
+        mocks, main = checks.split('(async () =>', 1)
+        program = mocks.encode() + quota + b'(async () =>' + main.encode()
+        subprocess.run([node, '-'], input=program, check=True, timeout=10)
+        print('PASS: Plan meter: 10s cache only, no overlap, stale chat reply ignored.')
 
     d = session.create(work, interactive=True, web=True)
     c = Controller(d, work)

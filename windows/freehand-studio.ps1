@@ -268,47 +268,47 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
     <TextBlock Name="Note" Style="{StaticResource muted}" Text="Двойной щелчок — открыть профиль" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
    </DockPanel>
    </Grid>
-   <Grid Name="AutoPane" Grid.Row="2" Visibility="Collapsed">
+   <Grid Name="AutoPane" Margin="18,6,18,4" Grid.Row="2" Visibility="Collapsed">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <DockPanel Margin="0,4,0,10">
+    <DockPanel Margin="0,4,0,16">
      <Button DockPanel.Dock="Right" Name="AutoReload" Content="Обновить" Margin="8,0,0,0" Background="{DynamicResource Field}"/>
-     <TextBlock Text="Применить к" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
-     <ComboBox Name="AutoTargets" MinHeight="34" IsTextSearchEnabled="True" TextSearch.TextPath="Label" ToolTip="Общие настройки либо конкретный чат" AutomationProperties.Name="Область настроек">
+
+     <ComboBox Name="AutoTargets" MinHeight="38" IsTextSearchEnabled="True" TextSearch.TextPath="Label" ToolTip="Общие настройки либо конкретный чат" AutomationProperties.Name="Область настроек">
       <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text}"/></DataTemplate></ComboBox.ItemTemplate>
      </ComboBox>
     </DockPanel>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Name="AutoForm" IsEnabled="False">
-      <Border Background="{DynamicResource Panel}" BorderThickness="1" BorderBrush="{DynamicResource Outline}" CornerRadius="14" Padding="15" Margin="0,0,6,12">
+      <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Outline}" Padding="2,7,2,22" Margin="0,0,8,14">
        <DockPanel LastChildFill="True">
-        <Button Name="AutoPower" DockPanel.Dock="Right" Width="116" Height="40" Background="{DynamicResource Field}" BorderBrush="{DynamicResource Outline}" AutomationProperties.Name="Включить или выключить авторежим">
+        <Button Name="AutoPower" DockPanel.Dock="Right" Width="98" Height="36" VerticalAlignment="Center" Background="{DynamicResource Field}" BorderBrush="{DynamicResource Outline}" AutomationProperties.Name="Включить или выключить авторежим">
          <StackPanel Orientation="Horizontal">
           <Ellipse Name="AutoLamp" Fill="{DynamicResource Muted}" Width="9" Height="9" Margin="0,0,8,0"/>
           <TextBlock Name="AutoPowerLabel" Text="Выкл."/>
          </StackPanel>
         </Button>
         <StackPanel Margin="0,0,14,0">
-         <TextBlock Name="AutoHeading" Text="Общий авторежим" FontSize="19" FontWeight="SemiBold"/>
-         <TextBlock Name="AutoPolicyHint" FontSize="13" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,5,0,0" Text="Новые чаты и чаты без собственных настроек. Индивидуальные настройки не изменяются."/>
-         <TextBlock Name="AutoReadout" FontSize="12" Foreground="{DynamicResource AccentText}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+         <TextBlock Name="AutoHeading" ToolTip="{Binding Text,ElementName=AutoPolicyHint}" ToolTipService.ShowDuration="20000" Text="Общий авторежим" FontSize="22" FontWeight="SemiBold"/>
+         <TextBlock Visibility="Collapsed" Name="AutoPolicyHint" FontSize="13" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,5,0,0" Text="Новые чаты и чаты без собственных настроек. Индивидуальные настройки не изменяются."/>
+         <TextBlock Name="AutoReadout" FontSize="13" Foreground="{DynamicResource AccentText}" Margin="0,6,0,0" TextWrapping="Wrap"/>
         </StackPanel>
        </DockPanel>
       </Border>
-      <Expander Name="AutoAdvanced" Header="Приоритет и проверка лимитов" Foreground="{DynamicResource Text}" Padding="0,5" Margin="0,0,6,5">
+      <Expander Name="AutoAdvanced" FontSize="14" Header="Профили и приоритет" Foreground="{DynamicResource Text}" Padding="0,5" Margin="0,0,6,5">
        <StackPanel>
-        <WrapPanel Margin="0,9,0,8">
-         <StackPanel Margin="0,0,16,8"><TextBlock Text="После исчерпания" Style="{StaticResource muted}" Margin="0,0,0,4"/><ComboBox Name="AutoInterval" Width="200" MinHeight="32" AutomationProperties.Name="Период проверки"><ComboBoxItem Tag="5" Content="Ждать · каждые 5 минут"/><ComboBoxItem Tag="10" Content="Ждать · каждые 10 минут"/><ComboBoxItem Tag="0" Content="Один проход"/></ComboBox></StackPanel>
-         <StackPanel Margin="0,0,16,8"><TextBlock Text="Порядок профилей" Style="{StaticResource muted}" Margin="0,0,0,4"/><ComboBox Name="AutoPriority" Width="214" MinHeight="32" AutomationProperties.Name="Приоритет"><ComboBoxItem Tag="auto" Content="Автоматический приоритет"/><ComboBoxItem Tag="five_hour" Content="Больше лимит 5 ч"/><ComboBoxItem Tag="week" Content="Больше недельный лимит"/><ComboBoxItem Tag="five_hour_reset" Content="Ближайший сброс 5 ч"/><ComboBoxItem Tag="week_reset" Content="Ближайший недельный сброс"/><ComboBoxItem Tag="manual" Content="Ручной порядок"/></ComboBox></StackPanel>
-        </WrapPanel>
+        <Grid Margin="0,16,0,18"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <StackPanel Margin="0,0,8,0"><TextBlock Text="После исчерпания" Style="{StaticResource muted}" Margin="0,0,0,4"/><ComboBox Name="AutoInterval" MinHeight="38" AutomationProperties.Name="Период проверки"><ComboBoxItem Tag="5" Content="Ждать · каждые 5 минут"/><ComboBoxItem Tag="10" Content="Ждать · каждые 10 минут"/><ComboBoxItem Tag="0" Content="Один проход"/></ComboBox></StackPanel>
+         <StackPanel Grid.Column="1" Margin="8,0,0,0"><TextBlock Text="Порядок профилей" Style="{StaticResource muted}" Margin="0,0,0,4"/><ComboBox Name="AutoPriority" MinHeight="38" AutomationProperties.Name="Приоритет"><ComboBoxItem Tag="auto" Content="Автоматический приоритет"/><ComboBoxItem Tag="five_hour" Content="Больше лимит 5 ч"/><ComboBoxItem Tag="week" Content="Больше недельный лимит"/><ComboBoxItem Tag="five_hour_reset" Content="Ближайший сброс 5 ч"/><ComboBoxItem Tag="week_reset" Content="Ближайший недельный сброс"/><ComboBoxItem Tag="manual" Content="Ручной порядок"/></ComboBox></StackPanel>
+        </Grid>
         <DockPanel Margin="0,0,0,8">
-         <Button DockPanel.Dock="Right" Name="AutoMoveDown" Content="↓" ToolTip="Ниже" AutomationProperties.Name="Переместить профиль ниже"/>
-         <Button DockPanel.Dock="Right" Name="AutoMoveUp" Content="↑" ToolTip="Выше" AutomationProperties.Name="Переместить профиль выше"/>
+         <Button DockPanel.Dock="Right" Name="AutoMoveDown" Width="32" FontSize="16" Padding="0" Content="↓" ToolTip="Ниже" AutomationProperties.Name="Переместить профиль ниже"/>
+         <Button DockPanel.Dock="Right" Name="AutoMoveUp" Width="32" FontSize="16" Padding="0" Content="↑" ToolTip="Выше" AutomationProperties.Name="Переместить профиль выше"/>
          <CheckBox Name="AutoAll" Content="Все доступные профили" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
         </DockPanel>
-        <Border BorderThickness="1" BorderBrush="{DynamicResource Outline}" Background="{DynamicResource Panel}" CornerRadius="12">
+        <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Outline}">
          <StackPanel>
-         <Grid Margin="14,9,10,8">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition/><ColumnDefinition Width="122"/><ColumnDefinition Width="122"/></Grid.ColumnDefinitions>
+         <Grid Margin="14,14,10,10">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="98"/><ColumnDefinition/><ColumnDefinition Width="136"/><ColumnDefinition Width="136"/></Grid.ColumnDefinitions>
           <TextBlock Text="Профиль" Style="{StaticResource muted}"/>
           <TextBlock Grid.Column="1" Text="Состояние" Style="{StaticResource muted}"/>
           <TextBlock Grid.Column="2" Text="5 часов  ·  сброс" Style="{StaticResource muted}"/>
@@ -317,14 +317,14 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
          <ListBox Name="AutoProfiles" MaxHeight="270" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
           <ListBox.ItemTemplate><DataTemplate>
            <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition/><ColumnDefinition Width="122"/><ColumnDefinition Width="122"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="98"/><ColumnDefinition/><ColumnDefinition Width="136"/><ColumnDefinition Width="136"/></Grid.ColumnDefinitions>
             <CheckBox Content="{Binding Label}" IsEnabled="{Binding CanChoose}" IsChecked="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Foreground="{DynamicResource Text}" FontWeight="SemiBold"/>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="1">
              <Ellipse Fill="{Binding StatusTone}" Width="6" Height="6" Margin="0,0,8,0"/>
-             <TextBlock Text="{Binding Status}" Style="{StaticResource muted}" Foreground="{Binding StatusTone}" FontSize="12"/>
+             <TextBlock Text="{Binding Status}" Style="{StaticResource muted}" Foreground="{Binding StatusTone}" FontSize="13"/>
             </StackPanel>
-            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Foreground="{DynamicResource Text}" Width="48" Text="{Binding Five}" FontWeight="SemiBold"/><TextBlock Text="{Binding FiveReset}" Style="{StaticResource muted}" FontSize="11"/></StackPanel>
-            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Foreground="{DynamicResource Text}" Width="48" Text="{Binding Week}" FontWeight="SemiBold"/><TextBlock Text="{Binding WeekReset}" Style="{StaticResource muted}" FontSize="11"/></StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Foreground="{DynamicResource Text}" Width="48" Text="{Binding Five}" FontWeight="SemiBold"/><TextBlock Text="{Binding FiveReset}" Style="{StaticResource muted}" FontSize="12"/></StackPanel>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Foreground="{DynamicResource Text}" Width="48" Text="{Binding Week}" FontWeight="SemiBold"/><TextBlock Text="{Binding WeekReset}" Style="{StaticResource muted}" FontSize="12"/></StackPanel>
            </Grid>
           </DataTemplate></ListBox.ItemTemplate>
          </ListBox>
@@ -332,13 +332,13 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
         </Border>
        </StackPanel>
       </Expander>
-      <TextBlock FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,9,10,12" Text="При переходе выбранный профиль получит контекст чата. Подтвердите изменения только для аккаунтов, которым разрешено получать этот контекст."/>
+      <TextBlock FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="2,12,8,12" Text="Выбранные аккаунты получат контекст чата."/>
      </StackPanel>
     </ScrollViewer>
     <DockPanel Grid.Row="2" Margin="0,8,0,0">
-     <Button DockPanel.Dock="Right" Name="AutoSave" Content="Сохранить" Foreground="White" Background="{DynamicResource Primary}" IsEnabled="False"/>
+     <Button DockPanel.Dock="Right" Name="AutoSave" MinWidth="116" Height="38" Content="Сохранить" Foreground="White" Background="{DynamicResource Primary}" IsEnabled="False"/>
      <Button DockPanel.Dock="Right" Name="AutoInherit" Content="Вернуть общие" Margin="0,0,8,0" IsEnabled="False" Visibility="Collapsed"/>
-     <TextBlock Name="AutoNote" Text="Загружаем настройки…" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+     <TextBlock Name="AutoNote" FontSize="12" Text="Загружаем настройки…" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
     </DockPanel>
    </Grid>
    <Grid Name="StatsPane" Grid.Row="2" Visibility="Collapsed">
@@ -394,10 +394,13 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
   </Grid>
   <Grid Name="Options" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
    <Border Name="Outside" Background="{DynamicResource Scrim}"/>
-   <Border CornerRadius="14" HorizontalAlignment="Right" VerticalAlignment="Top" Width="294" Padding="14" Margin="0,17,22,12" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1">
+   <Border CornerRadius="14" HorizontalAlignment="Right" VerticalAlignment="Top" Width="294" Padding="14,8" Margin="0,10,22,8" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1">
     <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="4" Color="#060914" Opacity="0.18"/></Border.Effect>
     <StackPanel>
      <DockPanel Margin="10,0,0,4"><Button DockPanel.Dock="Right" Name="Dismiss" Style="{StaticResource icon}" Content="&#xE711;" FontSize="12" ToolTip="Закрыть · Esc"/><TextBlock Text="Настройки" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
+     <Button Name="LanguageSwitch" Style="{StaticResource option}" HorizontalContentAlignment="Stretch" ToolTip="Русский / English">
+      <DockPanel><TextBlock Text="Язык"/><TextBlock Name="LanguageName" HorizontalAlignment="Right" Foreground="{DynamicResource AccentText}" FontWeight="SemiBold"/></DockPanel>
+     </Button>
      <Button Name="Theme" Style="{StaticResource option}" HorizontalContentAlignment="Stretch" ToolTip="Переключить светлую и тёмную темы">
       <DockPanel><TextBlock Text="Тема"/><TextBlock Name="ThemeName" HorizontalAlignment="Right" Foreground="{DynamicResource AccentText}" FontWeight="SemiBold"/></DockPanel>
      </Button>
@@ -418,9 +421,278 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
  </Grid>
 </Window>
 '@
+
+# Localize only Studio-owned literals. WPF resource references also cover
+# generated row buttons, popup menus and accessibility properties.
+$script:studioEnglish = $script:Cfg.ui_language -eq 'en'
+$script:studioStrings = @{
+    'Не удалось сохранить язык.' = 'Could not save language settings.'
+    'Лимиты обновляет другое окно' = 'Another window is checking limits'
+    'Не удалось запустить проверку лимитов' = 'Could not start limits check'
+    'Неполный ответ WSL · показан кэш' = 'Incomplete WSL response · showing cache'
+    'Настройки и действия' = 'Settings and actions'
+    'Enter · следующий доступный профиль с остатком больше 10%' = 'Enter · next available profile with more than 10% remaining'
+    'Быстрый запуск' = 'Quick launch'
+    'Профили' = 'Profiles'
+    'Раздел Профили' = 'Profiles tab'
+    'Авто' = 'Auto'
+    'Раздел Авторежим' = 'Auto mode tab'
+    'Статистика' = 'Statistics'
+    'Раздел Статистика' = 'Statistics tab'
+    'Поиск по номеру или почте' = 'Search by number or email'
+    'Поиск · Ctrl+F' = 'Search · Ctrl+F'
+    'Фильтр профилей' = 'Filter profiles'
+    'Открыть новый пустой профиль' = 'Open a new empty profile'
+    'Профиль' = 'Profile'
+    'Статус' = 'Status'
+    '5 часов' = '5 hours'
+    'Сброс' = 'Reset'
+    'Неделя' = 'Week'
+    'В работе' = 'Enabled'
+    'Открыть профиль' = 'Open profile'
+    'Подключить лимиты' = 'Link limits'
+    'Остановить сервер' = 'Stop server'
+    'Очистить профиль…' = 'Clear profile…'
+    'Действия с профилем' = 'Profile actions'
+    'Загружаем профили…' = 'Loading profiles…'
+    'Проверяем данные профилей и открытые окна' = 'Checking profile data and open windows'
+    'Обновить лимиты · F5' = 'Refresh limits · F5'
+    'Обновить лимиты' = 'Refresh limits'
+    'Двойной щелчок — открыть профиль' = 'Double-click to open a profile'
+    'Обновить' = 'Refresh'
+    'Применить к' = 'Apply to'
+    'Общие настройки либо конкретный чат' = 'Global settings or a specific chat'
+    'Область настроек' = 'Settings scope'
+    'Включить или выключить авторежим' = 'Turn auto mode on or off'
+    'Выкл.' = 'Off'
+    'Общий авторежим' = 'Global auto mode'
+    'Новые чаты и чаты без собственных настроек. Индивидуальные настройки не изменяются.' = 'New chats and chats without custom settings. Custom settings are not affected.'
+    'Профили и приоритет' = 'Profiles and priority'
+    'Выбранные аккаунты получат контекст чата.' = 'Selected accounts will receive the chat context.'
+    'После исчерпания' = 'When limits run out'
+    'Период проверки' = 'Check interval'
+    'Ждать · каждые 5 минут' = 'Wait · every 5 minutes'
+    'Ждать · каждые 10 минут' = 'Wait · every 10 minutes'
+    'Один проход' = 'Single pass'
+    'Порядок профилей' = 'Profile order'
+    'Приоритет' = 'Priority'
+    'Автоматический приоритет' = 'Automatic priority'
+    'Больше лимит 5 ч' = 'Most left · 5 hours'
+    'Больше недельный лимит' = 'Most left · week'
+    'Ближайший сброс 5 ч' = 'Next 5-hour reset'
+    'Ближайший недельный сброс' = 'Next weekly reset'
+    'Ручной порядок' = 'Manual order'
+    'Ниже' = 'Down'
+    'Переместить профиль ниже' = 'Move profile down'
+    'Выше' = 'Up'
+    'Переместить профиль выше' = 'Move profile up'
+    'Все доступные профили' = 'All available profiles'
+    'Состояние' = 'State'
+    '5 часов  ·  сброс' = '5 hours  ·  reset'
+    'Неделя  ·  сброс' = 'Week  ·  reset'
+    'При переходе выбранный профиль получит контекст чата. Подтвердите изменения только для аккаунтов, которым разрешено получать этот контекст.' = 'When switching, the selected profile receives the chat context. Confirm changes only for accounts allowed to receive this context.'
+    'Сохранить' = 'Save'
+    'Вернуть общие' = 'Use global settings'
+    'Загружаем настройки…' = 'Loading settings…'
+    'Обновить статистику' = 'Refresh statistics'
+    'Активность аккаунтов' = 'Account activity'
+    'О статистике Codex' = 'About Codex statistics'
+    "Профили → ⋯ → Подключить лимиты (Codex).`nПосле очистки показания остаются в архиве. Один аккаунт учитывается один раз." = "Profiles → ⋯ → Link limits (Codex).`nUsage stays in the archive after clearing a profile. Each account is counted once."
+    'Загрузка подтверждённых данных…' = 'Loading verified data…'
+    'Токены за всё время' = 'Lifetime tokens'
+    'Нет данных' = 'No data'
+    'Уникальные аккаунты' = 'Unique accounts'
+    'Дней подряд' = 'Day streak'
+    'По подтверждённой активности' = 'Based on verified activity'
+    'Последние 365 дней' = 'Last 365 days'
+    'Пн' = 'Mon'
+    'Ср' = 'Wed'
+    'Пт' = 'Fri'
+    'Вс' = 'Sun'
+    'Меньше ' = 'Less '
+    ' Больше' = ' More'
+    'Контур — нет данных   ·   Полоска — неполные данные' = 'Outline — no data   ·   Underline — partial data'
+    'Закрыть · Esc' = 'Close · Esc'
+    'Настройки' = 'Settings'
+    'Переключить светлую и тёмную темы' = 'Switch between light and dark themes'
+    'Тема' = 'Theme'
+    'Режим запуска' = 'Launch mode'
+    'Умный режим' = 'Smart mode'
+    'Только браузер' = 'Browser only'
+    'Приостановить автообновление' = 'Pause auto-refresh'
+    'Каждые 60 секунд, пока открыто окно' = 'Every 60 seconds while this window is open'
+    'Число профилей · 1–500' = 'Number of profiles · 1–500'
+    'Применить' = 'Apply'
+    'Открыть настроенные' = 'Open configured profiles'
+    'Терминал FH' = 'FH terminal'
+    'Остановить все серверы' = 'Stop all servers'
+    'Язык' = 'Language'
+    '№' = '#'
+    'Кэш' = 'Cache'
+    'Все профили' = 'All profiles'
+    'Настроенные' = 'Configured'
+    'Открытые окна' = 'Open windows'
+    'Активные серверы' = 'Active servers'
+    'Пустые' = 'Empty'
+    'Светлая' = 'Light'
+    'Тёмная' = 'Dark'
+    'Дата окончания недоступна' = 'Expiry unavailable'
+    'До ' = 'Until '
+    'Выполнен вход' = 'Signed in'
+    'Профиль браузера' = 'Browser profile'
+    'Не настроен' = 'Not configured'
+    'Сервер активен' = 'Server running'
+    'Сервер выключен' = 'Server stopped'
+    'Пустой профиль' = 'Empty profile'
+    'Другая почта Codex' = 'Different Codex email'
+    'Лимиты не подключены · ⋯' = 'Limits not linked · ⋯'
+    'Нужен повторный вход · ⋯' = 'Sign in again · ⋯'
+    'Ожидание данных · F5' = 'Waiting for data · F5'
+    'Аккаунт заблокирован' = 'Account banned'
+    'Данные из кэша' = 'Cached data'
+    'Сбой · ' = 'Error · '
+    'м' = 'm'
+    'Выключен' = 'Disabled'
+    'Открыто' = 'Open'
+    'Запуск' = 'Starting'
+    'В фоне' = 'Background'
+    'Закрыто' = 'Closed'
+    'Неизвестно' = 'Unknown'
+    'Не удалось загрузить профили' = 'Could not load profiles'
+    'Проверьте WSL и нажмите F5, чтобы повторить' = 'Check WSL and press F5 to retry'
+    'Ничего не найдено' = 'No results'
+    'Нет подходящих профилей' = 'No matching profiles'
+    'Измените запрос или нажмите Esc для сброса поиска' = 'Change your search or press Esc to clear it'
+    'Выберите другой фильтр' = 'Choose another filter'
+    'Повторить вход для лимитов' = 'Sign in again for limits'
+    'Идёт обновление лимитов…' = 'Refreshing limits…'
+    'Лимиты не подключены' = 'Limits not linked'
+    'Очистка профиля…' = 'Clearing profile…'
+    'Обновление статусов…' = 'Updating statuses…'
+    'Ошибка FH Menu. Проверьте WSL в терминале.' = 'FH Menu error. Check WSL in the terminal.'
+    'Дождитесь завершения операции.' = 'Wait for the operation to finish.'
+    'Сначала проверю лимиты, потом открою профиль. Esc — отмена.' = 'Checking limits before opening a profile. Press Esc to cancel.'
+    'Быстрый запуск отменён.' = 'Quick launch cancelled.'
+    'Свежие лимиты не подтверждены. Нажмите «Обновить» или откройте профиль вручную.' = 'Current limits not verified. Refresh or open a profile manually.'
+    'Не удалось проверить свободные профили. Нажмите F5.' = 'Could not check for empty profiles. Press F5.'
+    'Свободных профилей нет. Достигнут предел 500.' = 'No free profiles. The maximum is 500.'
+    'Нет свободного профиля с подтверждённым остатком больше 10% по всем доступным лимитам.' = 'No available profile has more than 10% verified remaining across all reported limits.'
+    'Закройте окна браузера FH Menu. Останавливать остальные серверы не нужно.' = 'Close FH Menu browser windows. Other servers can keep running.'
+    'Дождитесь окончания проверки лимитов и запуска профилей.' = 'Wait for limit checks and profile launches to finish.'
+    'все серверы' = 'all Freehand servers'
+    'Обновляем подтверждённую историю…' = 'Refreshing verified history…'
+    'Загрузка настроек…' = 'Loading settings…'
+    'Сохраняем…' = 'Saving…'
+    'Настройки актуальны.' = 'Settings are up to date.'
+    'Настройки сохранены.' = 'Settings saved.'
+    'Не удалось обновить · показана сохранённая история' = 'Refresh failed · showing saved history'
+    'Статистика пока недоступна · повторите позже' = 'Statistics unavailable · try again later'
+    'Нет подтверждения. Обновите настройки перед повторной попыткой.' = 'No confirmation. Refresh settings before trying again.'
+    ' · частично' = ' · partial'
+    'Архив — аккаунты вне текущих профилей. Последние известные счётчики входят в итог.' = 'Archived accounts are no longer in current profiles. Totals include their last known usage.'
+    'Серия по сохранённым данным' = 'Based on saved data'
+    'Серия по данным аккаунта' = 'Based on account data'
+    'Данные Codex' = 'Codex data'
+    'История неполная' = 'Incomplete history'
+    'Есть устаревшие данные' = 'Some data is outdated'
+    'Проверка: ' = 'Checked: '
+    'Нет подтверждённого получения' = 'No verified update'
+    'Сегодня · нет данных' = 'Today · no data'
+    'Янв' = 'Jan'
+    'Фев' = 'Feb'
+    'Мар' = 'Mar'
+    'Апр' = 'Apr'
+    'Май' = 'May'
+    'Июн' = 'Jun'
+    'Июл' = 'Jul'
+    'Авг' = 'Aug'
+    'Сен' = 'Sep'
+    'Окт' = 'Oct'
+    'Ноя' = 'Nov'
+    'Дек' = 'Dec'
+    'нет сведений' = 'no data'
+    ' · неполные данные' = ' · partial data'
+    ' · сохранённые данные' = ' · cached data'
+    'Общие настройки · Studio' = 'Global settings · Studio'
+    'свои' = 'custom'
+    'общие' = 'global'
+    'проверка' = 'checking'
+    'Аккаунт сменился' = 'Account changed'
+    'Повтор аккаунта' = 'Duplicate account'
+    'Недоступен' = 'Unavailable'
+    'Временный сбой · ждём проверки' = 'Temporary error · awaiting check'
+    'Устаревшие лимиты' = 'Outdated limits'
+    'Без подтверждённых лимитов' = 'No verified limits'
+    'Мало лимита · ждём проверки' = 'Low limits · awaiting check'
+    'Готов' = 'Ready'
+    'Ждём подтверждения' = 'Awaiting confirmation'
+    'Основной · ' = 'Primary · '
+    'Авторежим этого чата' = 'Auto mode for this chat'
+    'Для новых чатов и чатов без своих настроек · Нужен вход в ChatGPT.' = 'For new chats and chats without custom settings · ChatGPT sign-in required.'
+    'Этот чат использует свои настройки. Верните общие, чтобы наследовать Studio.' = 'This chat has custom settings. Use global settings to inherit from Studio.'
+    'Этот чат наследует Studio. Сохранение создаст отдельные настройки.' = 'This chat inherits Studio settings. Saving creates custom settings.'
+    ' Авто действует только в окнах с прямым входом ChatGPT.' = ' Auto mode works only in windows signed directly into ChatGPT.'
+    'Несохранённые изменения*' = 'Unsaved changes*'
+    'Настройки загружены.' = 'Settings loaded.'
+    'Вкл. · *' = 'On · *'
+    'Выкл. · *' = 'Off · *'
+    'Вкл.' = 'On'
+    'Нет подтверждённых настроек' = 'No verified settings'
+    'Несохранённые изменения · состояние не подтверждено.' = 'Unsaved changes · state not confirmed.'
+    'Отбросить несохранённые изменения авторежима?' = 'Discard unsaved auto mode changes?'
+    'Отбросить несохранённые изменения?' = 'Discard unsaved changes?'
+    'Удалить индивидуальные настройки этого чата и вернуться к общим?' = 'Remove custom settings for this chat and return to global settings?'
+    'F5 · повторить' = 'F5 · retry'
+    'Подключение в терминале…' = 'Linking in terminal…'
+    'Тайм-аут · показан кэш' = 'Timed out · showing cache'
+    'Лимиты · ' = 'Limits · '
+    'Проверка лимитов…' = 'Checking limits…'
+    ' · пауза' = ' · paused'
+    'Ошибка обновления: ' = 'Update error: '
+    'Нет настроенных слотов для открытия.' = 'No configured slots to open.'
+    'Отменить очередь' = 'Cancel queue'
+    'Включить автообновление · 60 с' = 'Enable auto-refresh · 60 s'
+    'Введите число от 1 до 500.' = 'Enter a number from 1 to 500.'
+    'Дождитесь завершения изменения профиля перед закрытием Studio.' = 'Wait for the profile update to finish before closing Studio.'
+}
+function Studio-Text([string]$Text) {
+    if ($script:studioEnglish -and $script:studioStrings.ContainsKey($Text)) { return $script:studioStrings[$Text] }
+    return $Text
+}
+# Only used for fixed status messages, never profile or chat content.
+function Switch-StudioText([string]$Text) {
+    if ($Text -match '^WSL: (?:код|exit code) (-?\d+) · (?:показан кэш|showing cache)$') {
+        if ($script:studioEnglish) { return "WSL: exit code $($Matches[1]) · showing cache" }
+        return "WSL: код $($Matches[1]) · показан кэш"
+    }
+    if ($script:studioEnglish) { return (Studio-Text $Text) }
+    foreach ($key in $script:studioStrings.Keys) {
+        if ($script:studioStrings[$key] -ceq $Text) { return $key }
+    }
+    return $Text
+}
+$studioResources = @{}
+foreach ($attr in $layout.SelectNodes('//@Text | //@Header | //@Content | //@ToolTip | //@AutomationProperties.Name')) {
+    if ($script:studioStrings.ContainsKey($attr.Value)) {
+        $key = 'StudioString' + $studioResources.Count
+        $studioResources[$key] = $attr.Value
+        $attr.Value = "{DynamicResource $key}"
+    }
+}
+function Update-StudioResources {
+    foreach ($key in $studioResources.Keys) {
+        $value = Studio-Text $studioResources[$key]
+        $win.Resources[$key] = $value
+        # Context menus have a separate resource lookup tree.
+        $ui.Profiles.ContextMenu.Resources[$key] = $value
+        $ui.Mode.ContextMenu.Resources[$key] = $value
+    }
+    $ui.LanguageName.Text = if ($script:studioEnglish) { 'English → Русский' } else { 'Русский → English' }
+}
 $win = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
 $ui = @{}
 foreach ($node in $layout.SelectNodes('//*[@Name]')) { $ui[$node.Name] = $win.FindName($node.Name) }
+Update-StudioResources
 $script:AutoLimits = $true
 $script:NextLimitsAt = [datetime]::UtcNow.AddSeconds(60)
 $script:InitialCache = $true
@@ -432,14 +704,17 @@ $script:profilePhase = 'loading'
 $script:last = 0
 $script:pendingReady = $false
 $script:filter = 'All'
-$script:stamp = 'Кэш'
+$script:stamp = (Studio-Text 'Кэш')
 $script:linkProcess = $null
 $script:queue = [Collections.Queue]::new()
 $script:batchAt = [datetime]::MaxValue
-$names = [ordered]@{All='Все профили';Configured='Настроенные';Opened='Открытые окна';Servers='Активные серверы';Empty='Пустые'}
+function Update-StudioLabels {
+    $script:names = [ordered]@{All=(Studio-Text 'Все профили');Configured=(Studio-Text 'Настроенные');Opened=(Studio-Text 'Открытые окна');Servers=(Studio-Text 'Активные серверы');Empty=(Studio-Text 'Пустые')}
+    $script:modes = @{smart=(Studio-Text 'Умный режим');both='Freehand + ChatGPT';browser=(Studio-Text 'Только браузер')}
+}
+Update-StudioLabels
 $script:actionSlot = 0
 $script:rowMenu = $ui.Profiles.ContextMenu
-$modes = @{smart='Умный режим';both='Freehand + ChatGPT';browser='Только браузер'}
 $ui.Amount.Text = [string]$script:SlotCount
 
 # Set resources in place: switching theme keeps filters, selection and workers alive.
@@ -481,7 +756,7 @@ function Set-StudioTheme([string]$Theme) {
     $win.Resources['HeroColor']=$win.Resources['AccentSoft'].Color
     $win.Resources['HeroEnd']=$win.Resources['Panel'].Color
     $script:Cfg.studio_theme = if ($light) { 'light' } else { 'dark' }
-    $ui.ThemeName.Text = if ($light) { 'Светлая' } else { 'Тёмная' }
+    $ui.ThemeName.Text = if ($light) { (Studio-Text 'Светлая') } else { (Studio-Text 'Тёмная') }
 }
 $win.Add_SourceInitialized({ Update-TitleBar })
 Set-StudioTheme $script:Cfg.studio_theme
@@ -500,10 +775,10 @@ function New-StudioRow($s) {
     $lim = $s.Limits
     $info = Format-LimitsSummary $s
     $mismatch = $s.Email -and $lim.codex_email -and ([string]$s.Email).Trim() -ne ([string]$lim.codex_email).Trim()
-    $reason = $info.Text -replace ' · R — повторить$', ' · F5 — повторить'
+    $reason = $info.Text -replace ' · R — повторить$', ' · F5 — повторить' -replace ' · R to retry$', ' · F5 to retry'
     $age = if ($lim.last_ok) {[DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$lim.last_ok} else {3600}
     $recent = $lim.state -eq 'error' -and $age -ge 0 -and $age -lt 3600
-    if ($recent) { $reason += " · кэш $([Math]::Floor($age / 60)) мин" }
+    if ($recent) { $reason += $(if($script:studioEnglish){" · cached $([Math]::Floor($age / 60)) min ago"}else{" · кэш $([Math]::Floor($age / 60)) мин"}) }
     $stale = Test-QuotaDisplayStale $s
     $five = $week = $null
     $unusual = $false
@@ -515,7 +790,7 @@ function New-StudioRow($s) {
             $reset = Format-ResetLeft $w.resets_at
             $meter = [pscustomobject]@{
                 Value=$v; Percent=$pct; Reset=$reset
-                Tip = "$(Format-WindowLabel $w.minutes) · осталось $pct · сброс через $reset"
+                Tip = $(if($script:studioEnglish){"$(Format-WindowLabel $w.minutes) · $pct left · resets in $reset"}else{"$(Format-WindowLabel $w.minutes) · осталось $pct · сброс через $reset"})
                 Color = if ($stale) {$win.Resources['Stale']} elseif ($v -le 10) {$win.Resources['Low']} elseif ($v -le 25) {$win.Resources['Caution']} else {$win.Resources['Healthy']}
             }
             if ($recent) { $meter.Tip = $reason + "`n" + $meter.Tip }
@@ -526,30 +801,30 @@ function New-StudioRow($s) {
     }
     $disabled = [bool]$s.Disabled
     $show = ($five -or $week) -and !$unusual
-    $expiry = if ($s.SignedIn -or $s.Configured) {'Дата окончания недоступна'} else {'—'}
+    $expiry = if ($s.SignedIn -or $s.Configured) {(Studio-Text 'Дата окончания недоступна')} else {'—'}
     if ($s.SubscriptionExpiresAt) {
         try {
             $date = [DateTimeOffset]::FromUnixTimeSeconds([long]$s.SubscriptionExpiresAt)
-            $expiry = 'До ' + $date.LocalDateTime.ToString('dd.MM.yyyy')
+            $expiry = (Studio-Text 'До ') + $date.LocalDateTime.ToString('dd.MM.yyyy')
         } catch {}
     }
-    $login = if ($s.SignedIn) {'Выполнен вход'} elseif ($s.Configured) {'Профиль браузера'} else {'Не настроен'}
-    $server = if ($s.Running) {'Сервер активен'} else {'Сервер выключен'}
-    $account = if ($s.Email) {[string]$s.Email} elseif ($s.Configured) {"Профиль $($s.Slot)"} else {'Пустой профиль'}
-    $notice = if ($mismatch) { 'Другая почта Codex' }
+    $login = if ($s.SignedIn) {(Studio-Text 'Выполнен вход')} elseif ($s.Configured) {(Studio-Text 'Профиль браузера')} else {(Studio-Text 'Не настроен')}
+    $server = if ($s.Running) {(Studio-Text 'Сервер активен')} else {(Studio-Text 'Сервер выключен')}
+    $account = if ($s.Email) {[string]$s.Email} elseif ($s.Configured) {$(if($script:studioEnglish){"Profile $($s.Slot)"}else{"Профиль $($s.Slot)"})} else {(Studio-Text 'Пустой профиль')}
+    $notice = if ($mismatch) { (Studio-Text 'Другая почта Codex') }
         elseif ($recent) { $reason }
-        elseif ($lim.state -eq 'unlinked' -and $s.SignedIn) { 'Лимиты не подключены · ⋯' }
-        elseif ($lim.state -eq 'signed_out') { 'Нужен повторный вход · ⋯' }
-        elseif ($lim.state -eq 'pending') { 'Ожидание данных · F5' }
-        elseif ($lim.state -eq 'banned') { 'Аккаунт заблокирован' }
+        elseif ($lim.state -eq 'unlinked' -and $s.SignedIn) { (Studio-Text 'Лимиты не подключены · ⋯') }
+        elseif ($lim.state -eq 'signed_out') { (Studio-Text 'Нужен повторный вход · ⋯') }
+        elseif ($lim.state -eq 'pending') { (Studio-Text 'Ожидание данных · F5') }
+        elseif ($lim.state -eq 'banned') { (Studio-Text 'Аккаунт заблокирован') }
         elseif (!$show -and $reason) { $reason }
-        elseif ($show -and $stale) { 'Данные из кэша' } else { '' }
-    $plan = if ($recent) { 'Сбой · ' + [Math]::Floor($age/60) + 'м' }
+        elseif ($show -and $stale) { (Studio-Text 'Данные из кэша') } else { '' }
+    $plan = if ($recent) { (Studio-Text 'Сбой · ') + [Math]::Floor($age/60) + (Studio-Text 'м') }
         elseif ($lim.plan -and $show -and $stale) { "~$($lim.plan)" }
         elseif ($lim.previous_plan -and $show) { "$($lim.previous_plan)→$($lim.plan)" }
         elseif ($s.SignedIn -and !$mismatch) { $lim.plan } else { '' }
-    $status = if ($disabled) {'Выключен'} else { switch ($s.WindowState) {
-        'open' {'Открыто'} 'starting' {'Запуск'} 'closed' { if ($s.Running) {'В фоне'} else {'Закрыто'} } default {'Неизвестно'}
+    $status = if ($disabled) {(Studio-Text 'Выключен')} else { switch ($s.WindowState) {
+        'open' {(Studio-Text 'Открыто')} 'starting' {(Studio-Text 'Запуск')} 'closed' { if ($s.Running) {(Studio-Text 'В фоне')} else {(Studio-Text 'Закрыто')} } default {(Studio-Text 'Неизвестно')}
     }}
     $dot = if ($disabled) {$win.Resources['Muted']} else { switch ($s.WindowState) {
         'open' {$win.Resources['Healthy']} 'starting' {$win.Resources['Caution']} 'closed' { if ($s.Running) {$win.Resources['AccentText']} else {$win.Resources['Muted']} } default {$win.Resources['Muted']}
@@ -557,7 +832,7 @@ function New-StudioRow($s) {
     [pscustomobject]@{
         Source=$s; Id=$s.Slot; Account=$account; Plan=$plan; Expiry=$expiry
         Enabled=!$disabled; CanToggle=[bool]($s.Configured -and $s.ResetStamp); CanOpen=!$disabled
-        ToggleTip=if ($disabled) {"Включить профиль #$($s.Slot)"} else {"Выключить профиль #$($s.Slot)"}
+        ToggleTip=if ($disabled) {$(if($script:studioEnglish){"Enable profile #$($s.Slot)"}else{"Включить профиль #$($s.Slot)"})} else {$(if($script:studioEnglish){"Disable profile #$($s.Slot)"}else{"Выключить профиль #$($s.Slot)"})}
         PlanTone=if ($recent) {$win.Resources['Warning']} else {$win.Resources['Muted']}
         AccountColor=if ($s.Configured -or $s.SignedIn) {$win.Resources['Text']} else {$win.Resources['Muted']}
         Details=("$account · $login · $plan`n$expiry`n$notice").Trim()
@@ -580,8 +855,8 @@ function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
         $ui.Blank.Visibility = 'Visible'
         $failed = $script:profilePhase -eq 'failed'
         $ui.BlankIcon.Text = if ($failed) { [char]0xE7BA } else { [char]0xE895 }
-        $ui.BlankTitle.Text = if ($failed) { 'Не удалось загрузить профили' } else { 'Загружаем профили…' }
-        $ui.BlankHint.Text = if ($failed) { 'Проверьте WSL и нажмите F5, чтобы повторить' } else { 'Проверяем данные профилей и открытые окна' }
+        $ui.BlankTitle.Text = if ($failed) { (Studio-Text 'Не удалось загрузить профили') } else { (Studio-Text 'Загружаем профили…') }
+        $ui.BlankHint.Text = if ($failed) { (Studio-Text 'Проверьте WSL и нажмите F5, чтобы повторить') } else { (Studio-Text 'Проверяем данные профилей и открытые окна') }
         return
     }
     if (!$SelectId) { $SelectId = $ui.Profiles.SelectedItem.Source.Slot }
@@ -612,10 +887,10 @@ function Show-StudioRows([int]$SelectId, [switch]$Rebuild) {
     }
     if (!$i) {
         $ui.BlankIcon.Text = [char]0xE721
-        $ui.BlankTitle.Text = if ($term) { 'Ничего не найдено' } else { 'Нет подходящих профилей' }
-        $ui.BlankHint.Text = if ($term) { 'Измените запрос или нажмите Esc для сброса поиска' } else { 'Выберите другой фильтр' }
+        $ui.BlankTitle.Text = if ($term) { (Studio-Text 'Ничего не найдено') } else { (Studio-Text 'Нет подходящих профилей') }
+        $ui.BlankHint.Text = if ($term) { (Studio-Text 'Измените запрос или нажмите Esc для сброса поиска') } else { (Studio-Text 'Выберите другой фильтр') }
     }
-    $ui.Found.Text = if ($term) {"$i из $($counts[$filter])"} else {[string]$i}
+    $ui.Found.Text = if ($term) {$(if($script:studioEnglish){"$i of $($counts[$filter])"}else{"$i из $($counts[$filter])"})} else {[string]$i}
     $ui.Blank.Visibility = if ($i) {'Collapsed'} else {'Visible'}
     $ui.Profiles.ItemsSource = $items
     if ($rowMenu.IsOpen) { Update-RowMenu (Get-RowActionTarget) }
@@ -638,7 +913,7 @@ function Update-RowMenu($target) {
     $link = $rowMenu.Items[1]
     $link.IsEnabled = $canLink
     $link.Visibility = if ($canLink) { 'Visible' } else { 'Collapsed' }
-    $link.Header = if ($target.Limits.state -eq 'signed_out') { 'Повторить вход для лимитов' } else { 'Подключить лимиты' }
+    $link.Header = if ($target.Limits.state -eq 'signed_out') { (Studio-Text 'Повторить вход для лимитов') } else { (Studio-Text 'Подключить лимиты') }
     $rowMenu.Items[3].IsEnabled = [bool]$target.Running
     $canClear = $target -and !(Test-EmptySlot $target) -and $target.ResetStamp
     $rowMenu.Items[4].Visibility = if ($canClear) { 'Visible' } else { 'Collapsed' }
@@ -664,12 +939,12 @@ function Update-RefreshIndicator {
     $anim = $null
     if ($active) {
         $ui.Refresh.Tag = 'busy'
-        $ui.Refresh.ToolTip = 'Идёт обновление лимитов…'
+        $ui.Refresh.ToolTip = (Studio-Text 'Идёт обновление лимитов…')
         $anim = [Windows.Media.Animation.DoubleAnimation]::new(0,360,[Windows.Duration]::new([TimeSpan]::FromMilliseconds(950)))
         $anim.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
     } else {
         $ui.Refresh.Tag = $null
-        $ui.Refresh.ToolTip = 'Обновить лимиты · F5'
+        $ui.Refresh.ToolTip = (Studio-Text 'Обновить лимиты · F5')
     }
     $rotation.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty,$anim)
 }
@@ -686,7 +961,7 @@ function Start-Refresh([string]$Kind) {
     $script:NextLimitsAt = [datetime]::UtcNow.AddSeconds(60)
     if (Has-LinkedLimits $slots) {
         $script:refreshProc = Start-BackgroundLimitsRefresh -Count $script:SlotCount -Automatic:($Kind -eq 'auto') -Opening:($Kind -eq 'opening')
-    } else { $script:LimitsWarning = 'Лимиты не подключены' }
+    } else { $script:LimitsWarning = (Studio-Text 'Лимиты не подключены') }
     Update-RefreshIndicator
 }
 
@@ -699,6 +974,7 @@ $worker = {
     $script:SlotCount = $count
     $script:StartingSlots = $windowsMap
     $script:StartingServers = $serversMap
+    $en = $script:Cfg.ui_language -eq 'en'
     $message = ''
     $expanded = $false
     switch ($operation) {
@@ -707,7 +983,7 @@ $worker = {
             $wanted = [Math]::Max([int]$target,[int]$count)
             $item = Get-SlotsState -Count $wanted -CacheOnly | Where-Object Slot -eq $target | Select-Object -First 1
             if (!(Test-EmptySlot $item)) {
-                $message = "Профиль #$target не подтверждён как пустой. Обновите список."
+                $message = if ($en) { "Profile #$target is not confirmed empty. Refresh the list." } else { "Профиль #$target не подтверждён как пустой. Обновите список." }
                 break
             }
             if ($wanted -gt $count) {
@@ -720,7 +996,9 @@ $worker = {
         open { if ($target.Disabled) { throw 'Профиль выключен' }; $message = Open-Slot -Slot $target.Slot -Mode $modeName -AlreadyRunning $target.Running -SignedIn $target.SignedIn }
         enable {
             if (!(Set-FhProfileEnabled -Slot $target.Slot -Enabled $target.Enabled -ExpectedStamp $target.Stamp)) { throw 'Профиль изменился или не удалось сохранить состояние' }
-            $message = if ($target.Enabled) {"Профиль #$($target.Slot) включён"} else {"Профиль #$($target.Slot) выключен"}
+            $message = if ($en) {
+                if ($target.Enabled) { "Profile #$($target.Slot) enabled" } else { "Profile #$($target.Slot) disabled" }
+            } elseif ($target.Enabled) { "Профиль #$($target.Slot) включён" } else { "Профиль #$($target.Slot) выключен" }
         }
         reset { $message = Reset-MenuProfile $target }
         stop {
@@ -728,7 +1006,7 @@ $worker = {
             if ($LASTEXITCODE) { throw 'fh-stop' }
             if ($target -eq 'all') { $windowsMap.Clear(); $serversMap.Clear() }
             else { $windowsMap.Remove([int]$target); $serversMap.Remove([int]$target) }
-            $message = 'Серверы остановлены: ' + $target
+            $message = if ($en) { "Servers stopped: $target" } else { "Серверы остановлены: $target" }
         }
         resize { Sync-WslSlotCount -Distro $WslDistro -Count $count }
     }
@@ -746,7 +1024,7 @@ function Invoke-StudioWork($operation, $target) {
     $script:jobPS = [PowerShell]::Create()
     [void]$jobPS.AddScript($worker.ToString()).AddArgument($managerFile).AddArgument($script:CfgFile).AddArgument($operation).AddArgument($target).AddArgument($script:Cfg.default_mode).AddArgument($script:SlotCount).AddArgument($script:StartingSlots).AddArgument($script:StartingServers)
     $script:pending = $jobPS.BeginInvoke()
-    $ui.Sync.Text = if ($operation -eq 'reset') { 'Очистка профиля…' } else { 'Обновление статусов…' }
+    $ui.Sync.Text = if ($operation -eq 'reset') { (Studio-Text 'Очистка профиля…') } else { (Studio-Text 'Обновление статусов…') }
     Update-RefreshIndicator
 }
 function Complete-StudioWork {
@@ -763,7 +1041,7 @@ function Complete-StudioWork {
         $script:RecheckServersAt = $result.Recheck
         if ($script:profilePhase -ne 'ready') {
             $script:profilePhase = 'ready'
-            $ui.Note.Text = 'Двойной щелчок — открыть профиль'
+            $ui.Note.Text = (Studio-Text 'Двойной щелчок — открыть профиль')
         }
         if ($result.Message) { $ui.Note.Text = $result.Message }
         Show-StudioRows -Rebuild -SelectId $script:focusId
@@ -776,31 +1054,31 @@ function Complete-StudioWork {
             $script:profilePhase = 'failed'
             Show-StudioRows
         }
-        $ui.Note.Text = 'Ошибка FH Menu. Проверьте WSL в терминале.'
+        $ui.Note.Text = (Studio-Text 'Ошибка FH Menu. Проверьте WSL в терминале.')
         $queue.Clear()
         $script:RecheckServersAt = [datetime]::MaxValue
     } finally { $jobPS.Dispose(); $script:jobPS = $null; Update-RefreshIndicator }
 }
 function Test-Busy {
-    if ($jobPS -or $linkProcess) { $ui.Note.Text = 'Дождитесь завершения операции.'; return $true }
+    if ($jobPS -or $linkProcess) { $ui.Note.Text = (Studio-Text 'Дождитесь завершения операции.'); return $true }
     return $false
 }
 function Open-StudioSlot($item) {
     if (!$item -or (Test-Busy)) { return }
-    if ($item.Disabled) { $ui.Note.Text = "Профиль #$($item.Slot) выключен"; return }
+    if ($item.Disabled) { $ui.Note.Text = $(if($script:studioEnglish){"Profile #$($item.Slot) is disabled"}else{"Профиль #$($item.Slot) выключен"}); return }
     $script:last = $script:focusId = [int]$item.Slot
-    $ui.Note.Text = "Запуск профиля #$last…"
+    $ui.Note.Text = $(if($script:studioEnglish){"Starting profile #$last…"}else{"Запуск профиля #$last…"})
     Invoke-StudioWork open $item
 }
 function Invoke-Quick([switch]$EmptySlot) {
     if (!$EmptySlot -and ($refreshProc -or ($jobPS -and $operationName -in 'manual','opening'))) {
         $script:pendingReady = !$script:pendingReady
-        $ui.Note.Text = if ($script:pendingReady) {'Сначала проверю лимиты, потом открою профиль. Esc — отмена.'} else {'Быстрый запуск отменён.'}
+        $ui.Note.Text = if ($script:pendingReady) {(Studio-Text 'Сначала проверю лимиты, потом открою профиль. Esc — отмена.')} else {(Studio-Text 'Быстрый запуск отменён.')}
         return
     }
     if (Test-Busy) { return }
     if (!$EmptySlot -and ($script:InitialCache -or $script:LimitsWarning)) {
-        $ui.Note.Text = 'Свежие лимиты не подтверждены. Нажмите «Обновить» или откройте профиль вручную.'
+        $ui.Note.Text = (Studio-Text 'Свежие лимиты не подтверждены. Нажмите «Обновить» или откройте профиль вручную.')
         return
     }
     [void](Update-ProfileWindows $slots (Get-ProfileWindows))
@@ -808,23 +1086,23 @@ function Invoke-Quick([switch]$EmptySlot) {
         $item = $slots | Where-Object { Test-EmptySlot $_ } | Select-Object -First 1
         if ($item) { $id = [int]$item.Slot }
         elseif (!$slots.Count -or @($slots | Where-Object { !$_.Limits.state }).Count) {
-            $ui.Note.Text = 'Не удалось проверить свободные профили. Нажмите F5.'; return
+            $ui.Note.Text = (Studio-Text 'Не удалось проверить свободные профили. Нажмите F5.'); return
         } elseif ($script:SlotCount -ge 500) {
-            $ui.Note.Text = 'Свободных профилей нет. Достигнут предел 500.'; return
+            $ui.Note.Text = (Studio-Text 'Свободных профилей нет. Достигнут предел 500.'); return
         } else {
             $id = $script:SlotCount + 1
-            if (!(Confirm-Studio "Свободных профилей нет. Добавить пустой профиль #$id и открыть его?")) { return }
+            if (!(Confirm-Studio $(if($script:studioEnglish){"No free profiles. Add empty profile #$id and open it?"}else{"Свободных профилей нет. Добавить пустой профиль #$id и открыть его?"}))) { return }
             if (Test-Busy) { return }
         }
         $script:filter = 'All'; $ui.Search.Clear()
         $script:last = $script:focusId = $id
-        $ui.Note.Text = "Открываю пустой профиль #$id…"
+        $ui.Note.Text = $(if($script:studioEnglish){"Opening empty profile #$id…"}else{"Открываю пустой профиль #$id…"})
         Invoke-StudioWork empty $id
         return
     }
     $item = Get-NextReadySlot -Slots $slots -After $last
     if (!$item) {
-        $ui.Note.Text = 'Нет свободного профиля с подтверждённым остатком больше 10% по всем доступным лимитам.'
+        $ui.Note.Text = (Studio-Text 'Нет свободного профиля с подтверждённым остатком больше 10% по всем доступным лимитам.')
         return
     }
     $script:filter = 'All'; $ui.Search.Clear()
@@ -837,19 +1115,19 @@ function Request-ProfileReset($item) {
     if (!$item -or (Test-Busy) -or (Test-EmptySlot $item)) { return }
     $id = [int]$item.Slot
     if ($item.Running -or $item.WindowState -ne 'closed') {
-        $ui.Note.Text = "Сначала закройте окно #$id и выберите «⋯ → Остановить сервер»."
+        $ui.Note.Text = $(if($script:studioEnglish){"Close window #$id first, then choose ⋯ → Stop server."}else{"Сначала закройте окно #$id и выберите «⋯ → Остановить сервер»."})
         return
     }
     if (@($slots | Where-Object { $_.WindowState -in 'open','starting' }).Count) {
-        $ui.Note.Text = 'Закройте окна браузера FH Menu. Останавливать остальные серверы не нужно.'
+        $ui.Note.Text = (Studio-Text 'Закройте окна браузера FH Menu. Останавливать остальные серверы не нужно.')
         return
     }
     if ($refreshProc -or $queue.Count) {
-        $ui.Note.Text = 'Дождитесь окончания проверки лимитов и запуска профилей.'
+        $ui.Note.Text = (Studio-Text 'Дождитесь окончания проверки лимитов и запуска профилей.')
         return
     }
     $account = if ($item.Email) { " · $($item.Email)" } else { '' }
-    $question = "Очистить профиль #$id${account}?`n`nБудут удалены входы Freehand и Codex, настройки, личные чаты, данные помощников и весь профиль браузера #$id (включая пароли, историю и закладки).`n`nДругие профили останутся. В режиме Shared новый аккаунт также увидит общие чаты. Отменить удаление нельзя."
+    $question = $(if($script:studioEnglish){"Clear profile #$id${account}?`n`nThis deletes Freehand and Codex sign-ins, settings, private chats, assistant data and the entire browser profile #$id (including passwords, history and bookmarks).`n`nOther profiles will remain. In Shared mode, the new account will also see shared chats. This cannot be undone."}else{"Очистить профиль #$id${account}?`n`nБудут удалены входы Freehand и Codex, настройки, личные чаты, данные помощников и весь профиль браузера #$id (включая пароли, историю и закладки).`n`nДругие профили останутся. В режиме Shared новый аккаунт также увидит общие чаты. Отменить удаление нельзя."})
     # The nested modal dispatcher must not start a queued launch or a refresh.
     $runningTimer = $timer.IsEnabled
     $timer.Stop()
@@ -858,14 +1136,14 @@ function Request-ProfileReset($item) {
         $script:pendingReady = $false
         $script:filter = 'All'; $ui.Search.Clear()
         $script:focusId = $id
-        $ui.Note.Text = "Очищаю профиль #$id…"
+        $ui.Note.Text = $(if($script:studioEnglish){"Clearing profile #$id…"}else{"Очищаю профиль #$id…"})
         Invoke-StudioWork reset $item
     } finally { if ($runningTimer) { $timer.Start() } }
 }
 function Request-Stop($target) {
     if (Test-Busy) { return }
-    $what = if ($target -eq 'all') {'все серверы'} else {"сервер #$target"}
-    if (Confirm-Studio "Остановить $what Freehand? Текущие задачи могут прерваться.") {
+    $what = if ($target -eq 'all') {(Studio-Text 'все серверы')} else {$(if($script:studioEnglish){"Freehand server #$target"}else{"сервер #$target"})}
+    if (Confirm-Studio $(if($script:studioEnglish){"Stop $what? Running tasks may be interrupted."}else{"Остановить $what Freehand? Текущие задачи могут прерваться."})) {
         $queue.Clear(); Invoke-StudioWork stop $target
     }
 }
@@ -947,11 +1225,11 @@ function Start-StudioFeature([string]$Feature,[string]$Operation='get',[string]$
     if($Feature -eq 'stats'){
         if($Operation -eq 'refresh'){$script:statsNext=[datetime]::UtcNow.AddMinutes(5)}
         $ui.StatsRefresh.IsEnabled=$false
-        $ui.StatsStatus.Text='Обновляем подтверждённую историю…'
+        $ui.StatsStatus.Text=(Studio-Text 'Обновляем подтверждённую историю…')
     }else{
         $ui.AutoReload.IsEnabled=$ui.AutoTargets.IsEnabled=$ui.AutoForm.IsEnabled=$ui.AutoSave.IsEnabled=$ui.AutoInherit.IsEnabled=$false
         $script:autoNext=[datetime]::UtcNow.AddSeconds(15)
-        $ui.AutoNote.Text=if($Operation -eq 'get'){'Загрузка настроек…'}else{'Сохраняем…'}
+        $ui.AutoNote.Text=if($Operation -eq 'get'){(Studio-Text 'Загрузка настроек…')}else{(Studio-Text 'Сохраняем…')}
         Update-AutoForm
     }
 }
@@ -968,14 +1246,14 @@ function Update-StudioFeatures{
             }else{
                 if(!$result.Global -or $null -eq $result.Global.enabled){throw 'Нет настроек'}
                 Set-AutoData $result
-                $ui.AutoNote.Text=if($task.Operation -eq 'get'){'Настройки актуальны.'}else{'Настройки сохранены.'}
+                $ui.AutoNote.Text=if($task.Operation -eq 'get'){(Studio-Text 'Настройки актуальны.')}else{(Studio-Text 'Настройки сохранены.')}
             }
         }catch{
             if($feature -eq 'stats'){
-                $script:statsError=if($script:statsData){'Не удалось обновить · показана сохранённая история'}else{'Статистика пока недоступна · повторите позже'}
+                $script:statsError=if($script:statsData){(Studio-Text 'Не удалось обновить · показана сохранённая история')}else{(Studio-Text 'Статистика пока недоступна · повторите позже')}
                 $ui.StatsStatus.Text=$script:statsError
             }else{
-                $ui.AutoNote.Text='Нет подтверждения. Обновите настройки перед повторной попыткой.'
+                $ui.AutoNote.Text=(Studio-Text 'Нет подтверждения. Обновите настройки перед повторной попыткой.')
                 $script:autoData=$null;$ui.AutoForm.IsEnabled=$false
             }
         }finally{
@@ -1001,30 +1279,30 @@ function Select-StudioTab([string]$Tab){
 }
 function Format-UsageNumber($n){
     if($null -eq $n){return '—'}
-    ([long]$n).ToString('N0',[Globalization.CultureInfo]::GetCultureInfo('ru-RU'))
+    ([long]$n).ToString('N0',[Globalization.CultureInfo]::GetCultureInfo($(if($script:studioEnglish){'en-US'}else{'ru-RU'})))
 }
 function Show-Stats($data){
     if(!$data){return}
     $known=Format-UsageNumber $data.lifetime_tokens
     $ui.StatsTokens.Text=$known
-    $ui.StatsKnown.Text="Счётчики: $($data.accounts_with_usage) из $($data.accounts)"
-    if($data.partial){$ui.StatsKnown.Text+=' · частично'}
+    $ui.StatsKnown.Text=$(if($script:studioEnglish){"Usage reported: $($data.accounts_with_usage) of $($data.accounts)"}else{"Счётчики: $($data.accounts_with_usage) из $($data.accounts)"})
+    if($data.partial){$ui.StatsKnown.Text+=(Studio-Text ' · частично')}
     $ui.StatsAccounts.Text=Format-UsageNumber $data.accounts
     $archived=[Math]::Max(0,[int]$data.accounts-[int]$data.current_accounts)
-    $ui.StatsCurrent.Text="В профилях: $($data.current_accounts) · В архиве: $archived"
-    $ui.StatsCurrent.ToolTip='Архив — аккаунты вне текущих профилей. Последние известные счётчики входят в итог.'
+    $ui.StatsCurrent.Text=$(if($script:studioEnglish){"In profiles: $($data.current_accounts) · Archived: $archived"}else{"В профилях: $($data.current_accounts) · В архиве: $archived"})
+    $ui.StatsCurrent.ToolTip=(Studio-Text 'Архив — аккаунты вне текущих профилей. Последние известные счётчики входят в итог.')
     $ui.StatsStreak.Text=Format-UsageNumber $data.streak
-    $ui.StatsStreakNote.Text=if($data.streak_partial){'Серия по сохранённым данным'}elseif($data.streak_source -eq 'provider'){'Серия по данным аккаунта'}else{'По подтверждённой активности'}
-    $parts=@('Данные Codex')
-    if($data.partial){$parts+='История неполная'}
-    if($data.stale){$parts+='Есть устаревшие данные'}
-    $parts+="Свежих: $($data.fresh_accounts)"
-    if($data.last_seen){try{$parts+='Проверка: '+[DateTimeOffset]::FromUnixTimeSeconds([long]$data.last_seen).LocalDateTime.ToString('dd.MM.yyyy HH:mm')}catch{}}
-    else{$parts+='Нет подтверждённого получения'}
+    $ui.StatsStreakNote.Text=if($data.streak_partial){(Studio-Text 'Серия по сохранённым данным')}elseif($data.streak_source -eq 'provider'){(Studio-Text 'Серия по данным аккаунта')}else{(Studio-Text 'По подтверждённой активности')}
+    $parts=@((Studio-Text 'Данные Codex'))
+    if($data.partial){$parts+=(Studio-Text 'История неполная')}
+    if($data.stale){$parts+=(Studio-Text 'Есть устаревшие данные')}
+    $parts+=$(if($script:studioEnglish){"Up to date: $($data.fresh_accounts)"}else{"Свежих: $($data.fresh_accounts)"})
+    if($data.last_seen){try{$parts+=(Studio-Text 'Проверка: ')+[DateTimeOffset]::FromUnixTimeSeconds([long]$data.last_seen).LocalDateTime.ToString('dd.MM.yyyy HH:mm')}catch{}}
+    else{$parts+=(Studio-Text 'Нет подтверждённого получения')}
     $ui.StatsStatus.Text=if($script:statsError){$script:statsError+' · '+($parts -join ' · ')}else{$parts -join ' · '}
     $months=$ui.StatsMonths
     $months.Children.Clear();$months.ColumnDefinitions.Clear()
-    $ui.StatsToday.Text='Сегодня · нет данных'
+    $ui.StatsToday.Text=(Studio-Text 'Сегодня · нет данных')
     $grid=$ui.StatsHeatmap
     $grid.Children.Clear();$grid.RowDefinitions.Clear();$grid.ColumnDefinitions.Clear()
     $days=@($data.days|Sort-Object date)
@@ -1035,14 +1313,14 @@ function Show-Stats($data){
     for($i=0;$i -lt 7;$i++){$grid.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())}
     $today=$days[-1]
     if($null -ne $today.tokens){
-        $ui.StatsToday.Text="Сегодня · $(Format-UsageNumber $today.tokens) токенов"
-        if($today.partial){$ui.StatsToday.Text+=' · частично'}
+        $ui.StatsToday.Text=$(if($script:studioEnglish){"Today · $(Format-UsageNumber $today.tokens) tokens"}else{"Сегодня · $(Format-UsageNumber $today.tokens) токенов"})
+        if($today.partial){$ui.StatsToday.Text+=(Studio-Text ' · частично')}
     }
     for($i=0;$i -lt $weeks;$i++){
         $grid.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
         $months.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
     }
-    $monthNames='Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'
+    $monthNames=(Studio-Text 'Янв'),(Studio-Text 'Фев'),(Studio-Text 'Мар'),(Studio-Text 'Апр'),(Studio-Text 'Май'),(Studio-Text 'Июн'),(Studio-Text 'Июл'),(Studio-Text 'Авг'),(Studio-Text 'Сен'),(Studio-Text 'Окт'),(Studio-Text 'Ноя'),(Studio-Text 'Дек')
     for($dt=$first.AddDays(1-$first.Day);$dt -le $first.AddDays($days.Count-1);$dt=$dt.AddMonths(1)){
         $col=[int][Math]::Floor((($dt-$first).Days+$offset)/7.0)
         if($col -lt 0 -or $col -gt $weeks-3){continue}
@@ -1056,7 +1334,7 @@ function Show-Stats($data){
         $day=$days[$i];$tile=[Windows.Controls.Border]::new()
         $tile.CornerRadius=[Windows.CornerRadius]::new(2);$tile.Margin=[Windows.Thickness]::new(1)
         if($null -eq $day.tokens){
-            $tile.Background=$win.Resources['Page'];$tile.BorderBrush=$win.Resources['Outline'];$tile.BorderThickness=[Windows.Thickness]::new(1);$value='нет сведений'
+            $tile.Background=$win.Resources['Page'];$tile.BorderBrush=$win.Resources['Outline'];$tile.BorderThickness=[Windows.Thickness]::new(1);$value=(Studio-Text 'нет сведений')
         }else{
             $tokens=[long]$day.tokens
             if($tokens -eq 0){$tile.Background=$win.Resources['Track']}
@@ -1065,10 +1343,10 @@ function Show-Stats($data){
                 $shade=[Math]::Max(0,[Math]::Min(3,[int][Math]::Ceiling(4*$ratio)-1))
                 $tile.Background=[Windows.Media.Brush](@('#31594E','#28785D','#329978','#40CD9C')[$shade])
             }
-            $value="$(Format-UsageNumber $tokens) токенов"
+            $value=$(if($script:studioEnglish){"$(Format-UsageNumber $tokens) tokens"}else{"$(Format-UsageNumber $tokens) токенов"})
         }
-        if($day.partial){$value+=' · неполные данные'}
-        if($day.cached_accounts){$value+=' · сохранённые данные'}
+        if($day.partial){$value+=(Studio-Text ' · неполные данные')}
+        if($day.cached_accounts){$value+=(Studio-Text ' · сохранённые данные')}
         if($null -ne $day.tokens -and ($day.partial -or $day.cached_accounts)){
             $tile.BorderBrush=$win.Resources['Caution'];$tile.BorderThickness=[Windows.Thickness]::new(0,0,0,2)
         }
@@ -1081,12 +1359,10 @@ function Show-Stats($data){
 function Set-AutoData($data){
     $old=$script:autoTargetId;$priorConfirmed=$script:autoConfirmed;$script:autoData=$data;$script:autoPainting=$true
     try{
-        $targets=@([pscustomobject]@{Id='';Label='Общие настройки · Studio';Policy=$data.Global})
+        $targets=@([pscustomobject]@{Id='';Label='';Policy=$data.Global})
         $targets+=@(foreach($chat in @($data.Chats)){
             if(!$chat.id){continue}
-            $label=if($chat.title){[string]$chat.title}else{[string]$chat.id}
-            $label+=' · '+$(if($chat.source -eq 'chat'){'свои'}else{'общие'})
-            [pscustomobject]@{Id=[string]$chat.id;Label=$label;Policy=$chat}
+            [pscustomobject]@{Id=[string]$chat.id;Label='';Policy=$chat}
         })
         $ui.AutoTargets.ItemsSource=$targets
         $idx=0;for($i=0;$i -lt $targets.Count;$i++){if($targets[$i].Id -eq $old){$idx=$i;break}}
@@ -1124,9 +1400,34 @@ function Get-AutoCounter($value){
 }
 function Get-AutoReset($stamp){
     if(!$stamp){return ''}
-    if([double]$stamp -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){return 'проверка'}
+    if([double]$stamp -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){return (Studio-Text 'проверка')}
     if([double]$stamp -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+2147483647){return ''}
     Format-ResetLeft $stamp
+}
+function Update-AutoLabels {
+    foreach ($target in $ui.AutoTargets.Items) {
+        if (!$target.Id) { $target.Label = Studio-Text 'Общие настройки · Studio' }
+        else {
+            $chat = $target.Policy
+            $label=if($chat.title){[string]$chat.title}else{[string]$chat.id}
+            $label+=' · '+$(if($chat.source -eq 'chat'){(Studio-Text 'свои')}else{(Studio-Text 'общие')})
+            $target.Label = $label
+        }
+    }
+    foreach ($row in $script:autoRows) {
+        $row.Status = Studio-Text $row.StatusKey
+        if ($row.Owner) { $row.Status = (Studio-Text 'Основной · ') + $row.Status }
+        $row.FiveReset = Get-AutoReset $row.Resets.five_hour
+        $row.WeekReset = Get-AutoReset $row.Resets.week
+    }
+    $policy = $ui.AutoTargets.SelectedItem.Policy
+    if ($policy) {
+        $ui.AutoHeading.Text=if(!$script:autoTargetId){(Studio-Text 'Общий авторежим')}else{(Studio-Text 'Авторежим этого чата')}
+        $ui.AutoPolicyHint.Text=if(!$script:autoTargetId){(Studio-Text 'Для новых чатов и чатов без своих настроек · Нужен вход в ChatGPT.')}elseif($policy.source -eq 'chat'){(Studio-Text 'Этот чат использует свои настройки. Верните общие, чтобы наследовать Studio.')}else{(Studio-Text 'Этот чат наследует Studio. Сохранение создаст отдельные настройки.')}
+        if($script:autoTargetId -and $policy.availability -eq 'requires_direct_chatgpt'){$ui.AutoPolicyHint.Text+=(Studio-Text ' Авто действует только в окнах с прямым входом ChatGPT.')}
+    }
+    $ui.AutoTargets.Items.Refresh()
+    $ui.AutoProfiles.Items.Refresh()
 }
 function Load-AutoDraft{
     if(!$script:autoData -or !$ui.AutoTargets.SelectedItem){return}
@@ -1155,11 +1456,10 @@ function Load-AutoDraft{
             $ready=[bool]($available -and $r.ready -eq $true -and $r.signal -and !$r.stale -and !$r.blocked -and !$low)
             $status=if($r.status -eq 'disabled'){'Выключен'}elseif($r.status -eq 'mismatch'){'Аккаунт сменился'}elseif($r.status -eq 'duplicate'){'Повтор аккаунта'}elseif(!$available){'Недоступен'}elseif($r.blocked){'Временный сбой · ждём проверки'}elseif($r.stale){'Устаревшие лимиты'}elseif(!$r.signal -or $null -eq $r.left){'Без подтверждённых лимитов'}elseif($low){'Мало лимита · ждём проверки'}elseif($ready){'Готов'}else{'Ждём подтверждения'}
             $owner=[bool]($script:autoTargetId -and $policy.current -eq $id -and $chosen)
-            if($owner){$status='Основной · '+$status}
             [pscustomobject]@{
-                N=$id;Key=[string]$r.key;Label="#$id";Status=$status;Owner=$owner;Ranks=$r.ranks
+                N=$id;Key=[string]$r.key;Label="#$id";StatusKey=$status;Status='';Resets=$r.resets;Owner=$owner;Ranks=$r.ranks
                 Five=(Get-AutoCounter $r.five_hour);Week=(Get-AutoCounter $r.week)
-                FiveReset=(Get-AutoReset $r.resets.five_hour);WeekReset=(Get-AutoReset $r.resets.week)
+                FiveReset='';WeekReset=''
                 Ready=$ready;StatusTone=$(if($ready){$win.Resources['Success']}else{$win.Resources['Muted']})
                 Selected=[bool]$chosen;Available=$available;CanChoose=[bool]($available -or $same);Unknown=$(if($same){[bool]$prior.unknown}else{!$r.signal})
             }
@@ -1168,12 +1468,10 @@ function Load-AutoDraft{
         $ui.AutoProfiles.ItemsSource=$script:autoRows
         $availableCount=@($script:autoRows|Where-Object Available).Count
         $ui.AutoAll.IsChecked=if($fromGlobal){[bool]$global.all_profiles}else{[bool]($availableCount -gt 0 -and !@($script:autoRows|Where-Object {$_.Available -and !$_.Selected}).Count)}
-        $ui.AutoHeading.Text=if(!$script:autoTargetId){'Общий авторежим'}else{'Авторежим этого чата'}
-        $ui.AutoPolicyHint.Text=if(!$script:autoTargetId){'Для новых чатов и чатов без своих настроек · Нужен вход в ChatGPT.'}elseif($policy.source -eq 'chat'){'Этот чат использует свои настройки. Верните общие, чтобы наследовать Studio.'}else{'Этот чат наследует Studio. Сохранение создаст отдельные настройки.'}
-        if($script:autoTargetId -and $policy.availability -eq 'requires_direct_chatgpt'){$ui.AutoPolicyHint.Text+=' Авто действует только в окнах с прямым входом ChatGPT.'}
+        Update-AutoLabels
         $ui.AutoInherit.Visibility=if($script:autoTargetId -and $policy.source -eq 'chat'){'Visible'}else{'Collapsed'}
     }finally{$script:autoPainting=$false}
-    if($ui.AutoNote.Text -like 'Несохранённые изменения*'){$ui.AutoNote.Text='Настройки загружены.'}
+    if($ui.AutoNote.Text -like (Studio-Text 'Несохранённые изменения*')){$ui.AutoNote.Text=(Studio-Text 'Настройки загружены.')}
     Update-AutoForm
 }
 function Update-AutoForm{
@@ -1181,7 +1479,7 @@ function Update-AutoForm{
     $busy=$script:featureJobs -and $script:featureJobs.ContainsKey('auto')
     $confirmed=[bool]($script:autoData -and $script:autoConfirmed -and !$busy -and !$script:autoDirty)
     $ui.AutoForm.IsEnabled=[bool]($script:autoData -and !$busy)
-    $ui.AutoPowerLabel.Text=if(!$script:autoData){'—'}elseif($script:autoDirty){if($script:autoEnabled){'Вкл. · *'}else{'Выкл. · *'}}elseif($script:autoEnabled){'Вкл.'}else{'Выкл.'}
+    $ui.AutoPowerLabel.Text=if(!$script:autoData){'—'}elseif($script:autoDirty){if($script:autoEnabled){(Studio-Text 'Вкл. · *')}else{(Studio-Text 'Выкл. · *')}}elseif($script:autoEnabled){(Studio-Text 'Вкл.')}else{(Studio-Text 'Выкл.')}
     if($confirmed){
         $gradient=[Windows.Media.LinearGradientBrush]::new()
         $gradient.StartPoint=[Windows.Point]::new(0,0);$gradient.EndPoint=[Windows.Point]::new(1,1)
@@ -1193,19 +1491,20 @@ function Update-AutoForm{
     $ui.AutoLamp.Fill=if($confirmed){$win.Resources['Healthy']}else{$win.Resources['Muted']}
     $readyCount=@($script:autoRows|Where-Object {$_.Selected -and $_.Ready}).Count
     $c=@($script:autoRows|Where-Object Selected).Count;$interval=[string]$ui.AutoInterval.SelectedItem.Tag
-    $ui.AutoReadout.Text=if(!$script:autoData){'Нет подтверждённых настроек'}elseif($interval -eq '0'){"$c выбрано · один проход"}elseif($interval){"$c выбрано · проверка каждые $interval мин"}else{'Нет данных'}
-    if($script:autoData){$ui.AutoReadout.Text+=" · Готово: $readyCount"}
+    $ui.AutoReadout.Text=if(!$script:autoData){(Studio-Text 'Нет подтверждённых настроек')}elseif($interval -eq '0'){$(if($script:studioEnglish){"$c selected · single pass"}else{"$c выбрано · один проход"})}elseif($interval){$(if($script:studioEnglish){"$c selected · check every $interval min"}else{"$c выбрано · проверка каждые $interval мин"})}else{(Studio-Text 'Нет данных')}
+    $ui.AutoPolicyHint.Visibility=if($script:autoTargetId){'Visible'}else{'Collapsed'}
+    if($script:autoData){$ui.AutoReadout.Text+=$(if($script:studioEnglish){" · Ready: $readyCount"}else{" · Готово: $readyCount"})}
     $ui.AutoSave.IsEnabled=[bool]($script:autoData -and !$busy -and $script:autoDirty -and (!$script:autoEnabled -or $c -gt 0 -or $interval -in '5','10'))
     $ui.AutoInherit.IsEnabled=[bool]($script:autoData -and !$busy -and $script:autoTargetId)
 }
 function Mark-AutoDirty{
     if($script:autoPainting){return}
     $script:autoDirty=$true
-    if($ui.AutoForm.IsEnabled){$ui.AutoNote.Text='Несохранённые изменения · состояние не подтверждено.'}
+    if($ui.AutoForm.IsEnabled){$ui.AutoNote.Text=(Studio-Text 'Несохранённые изменения · состояние не подтверждено.')}
     Update-AutoForm
 }
 function Request-AutoReload{
-    if($script:autoDirty -and !(Confirm-Studio 'Отбросить несохранённые изменения авторежима?')){return}
+    if($script:autoDirty -and !(Confirm-Studio (Studio-Text 'Отбросить несохранённые изменения авторежима?'))){return}
     $script:autoDirty=$false;Start-StudioFeature auto get
 }
 function Move-AutoProfile([int]$delta){
@@ -1223,7 +1522,7 @@ $ui.StatsRefresh.Add_Click({Start-StudioFeature stats refresh})
 $ui.AutoReload.Add_Click({Request-AutoReload})
 $ui.AutoTargets.Add_SelectionChanged({
     if($script:autoPainting){return}
-    if($script:autoDirty -and !(Confirm-Studio 'Отбросить несохранённые изменения?')){
+    if($script:autoDirty -and !(Confirm-Studio (Studio-Text 'Отбросить несохранённые изменения?'))){
         $script:autoPainting=$true
         try{$ui.AutoTargets.SelectedItem=@($ui.AutoTargets.Items|Where-Object Id -eq $script:autoTargetId)[0]}finally{$script:autoPainting=$false}
         return
@@ -1276,7 +1575,7 @@ $ui.AutoSave.Add_Click({
     else{Start-StudioFeature auto set '' $body}
 })
 $ui.AutoInherit.Add_Click({
-    if($script:autoTargetId -and (Confirm-Studio 'Удалить индивидуальные настройки этого чата и вернуться к общим?')){
+    if($script:autoTargetId -and (Confirm-Studio (Studio-Text 'Удалить индивидуальные настройки этого чата и вернуться к общим?'))){
         Start-StudioFeature auto chat-inherit $script:autoTargetId @{version=$ui.AutoTargets.SelectedItem.Policy.version;global_version=$script:autoData.Global.version}
     }
 })
@@ -1285,9 +1584,9 @@ Select-StudioTab profiles
 function Update-StudioTick {
     $now = [datetime]::UtcNow
     if ($jobPS) { if ($pending.IsCompleted) { Complete-StudioWork }; return }
-    if ($script:profilePhase -eq 'failed') { $ui.Sync.Text = 'F5 · повторить'; return }
+    if ($script:profilePhase -eq 'failed') { $ui.Sync.Text = (Studio-Text 'F5 · повторить'); return }
     if ($linkProcess) {
-        $ui.Sync.Text = 'Подключение в терминале…'
+        $ui.Sync.Text = (Studio-Text 'Подключение в терминале…')
         if ($linkProcess.HasExited) {
             $ui.Note.Text = Get-LinkResultNote $linkProcess.ExitCode
             $linkProcess.Dispose(); $script:linkProcess = $null; Invoke-StudioWork manual
@@ -1297,13 +1596,13 @@ function Update-StudioTick {
     if ($refreshProc) {
         if ($now -gt $script:RefreshDeadline) {
             Stop-Refresh
-            $script:LimitsWarning = 'Тайм-аут · показан кэш'
+            $script:LimitsWarning = (Studio-Text 'Тайм-аут · показан кэш')
             Show-StudioRows -Rebuild
             $script:NextLimitsAt = $now.AddSeconds(60)
         } elseif ($refreshProc.HasExited -and $script:LimitsOutput.IsCompleted) {
             Receive-BackgroundLimits $slots $refreshProc.ExitCode $script:LimitsOutput
             Stop-Refresh
-            if (!$script:LimitsWarning) { $script:stamp = 'Лимиты · ' + (Get-Date -Format HH:mm:ss) }
+            if (!$script:LimitsWarning) { $script:stamp = (Studio-Text 'Лимиты · ') + (Get-Date -Format HH:mm:ss) }
             Show-StudioRows -Rebuild
         }
     }
@@ -1316,8 +1615,8 @@ function Update-StudioTick {
         if (Test-LimitsDue $slots $refreshProc $now) { Start-Refresh auto }
         else { $script:NextLimitsAt = $now.AddSeconds(60) }
     }
-    $ui.Sync.Text = if ($refreshProc) {'Проверка лимитов…'} elseif ($script:LimitsWarning) {$script:LimitsWarning} else {$stamp}
-    if (!$script:AutoLimits -and !$refreshProc) { $ui.Sync.Text += ' · пауза' }
+    $ui.Sync.Text = if ($refreshProc) {(Studio-Text 'Проверка лимитов…')} elseif ($script:LimitsWarning) {$script:LimitsWarning} else {$stamp}
+    if (!$script:AutoLimits -and !$refreshProc) { $ui.Sync.Text += (Studio-Text ' · пауза') }
     if ($now -ge $script:RecheckServersAt) { Invoke-StudioWork cache; return }
     if ($now -ge $script:windowTick) {
         $script:windowTick = $now.AddSeconds(1)
@@ -1328,14 +1627,14 @@ function Update-StudioTick {
         $item = $slots | Where-Object Slot -eq $id | Select-Object -First 1
         if ($item.Configured -and (Test-SlotAvailable $item)) { Open-StudioSlot $item }
     }
-    if (!$queue.Count) { $ui.Batch.Content = 'Открыть настроенные' }
+    if (!$queue.Count) { $ui.Batch.Content = (Studio-Text 'Открыть настроенные') }
 }
 
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(250)
 $script:windowTick = [datetime]::MinValue
 $timer.Add_Tick({
-    try { Update-StudioFeatures; Update-StudioTick } catch { $ui.Note.Text = 'Ошибка обновления: ' + $_.Exception.Message }
+    try { Update-StudioFeatures; Update-StudioTick } catch { $ui.Note.Text = (Studio-Text 'Ошибка обновления: ') + $_.Exception.Message }
 })
 $ui.Filter.Add_Click({
     $this.ContextMenu.PlacementTarget = $this
@@ -1345,6 +1644,39 @@ $ui.Filter.Add_Click({
 foreach ($option in $ui.Filter.ContextMenu.Items) {
     $option.Add_Click({ $script:filter = $this.Tag; Show-StudioRows })
 }
+# Repaint in place: do not reload policies, restart workers or lose a draft.
+$ui.LanguageSwitch.Add_Click({
+    $next = if ($script:studioEnglish) { 'ru' } else { 'en' }
+    try { Set-FhLanguage -Language $next }
+    catch {
+        [void][Windows.MessageBox]::Show($win, (Studio-Text 'Не удалось сохранить язык.'), 'Freehand Studio')
+        return
+    }
+    $script:studioEnglish = $script:Cfg.ui_language -eq 'en'
+    Update-StudioResources
+    Update-StudioLabels
+    $ui.ThemeName.Text = if ($script:Cfg.studio_theme -eq 'light') { Studio-Text 'Светлая' } else { Studio-Text 'Тёмная' }
+    $ui.Mode.Content = $modes[$script:Cfg.default_mode] + '  ▾'
+    $ui.Auto.Content = if ($script:AutoLimits) { Studio-Text 'Приостановить автообновление' } else { Studio-Text 'Включить автообновление · 60 с' }
+    $ui.Batch.Content = if ($queue.Count) { Studio-Text 'Отменить очередь' } else { Studio-Text 'Открыть настроенные' }
+    $ui.Refresh.ToolTip = if ($ui.Refresh.Tag) { Studio-Text 'Идёт обновление лимитов…' } else { Studio-Text 'Обновить лимиты · F5' }
+    $ui.Note.Text = if ($script:pendingReady) { Studio-Text 'Сначала проверю лимиты, потом открою профиль. Esc — отмена.' } else { Studio-Text 'Двойной щелчок — открыть профиль' }
+    $ui.Sync.Text = if ($jobPS) { Studio-Text 'Обновление статусов…' } else { '' }
+    if ($script:LimitsWarning) { $script:LimitsWarning = Switch-StudioText $script:LimitsWarning }
+    $script:stamp = if ($stamp -match '(\d\d:\d\d:\d\d)$') { (Studio-Text 'Лимиты · ') + $Matches[1] } else { Studio-Text 'Кэш' }
+    Show-StudioRows -Rebuild
+    Update-RowMenu (Get-RowActionTarget)
+    $script:statsError = Switch-StudioText $script:statsError
+    if ($script:statsData) { Show-Stats $script:statsData }
+    elseif ($script:statsError) { $ui.StatsStatus.Text = $script:statsError }
+    if ($script:featureJobs.ContainsKey('stats')) { $ui.StatsStatus.Text = Studio-Text 'Обновляем подтверждённую историю…' }
+    $script:autoPainting = $true
+    try {
+        $ui.AutoNote.Text = Switch-StudioText $ui.AutoNote.Text
+        Update-AutoLabels
+    } finally { $script:autoPainting = $false }
+    Update-AutoForm
+})
 $ui.Settings.Add_Click({ Set-StudioOptions $true })
 $ui.Outside.Add_MouseLeftButtonDown({ Set-StudioOptions $false })
 $ui.Dismiss.Add_Click({ Set-StudioOptions $false })
@@ -1409,26 +1741,26 @@ $ui.StopAll.Add_Click({ Set-StudioOptions $false; Request-Stop 'all' })
 $ui.Terminal.Add_Click({ Set-StudioOptions $false; Start-StudioConsole })
 $ui.Batch.Add_Click({
     Set-StudioOptions $false
-    if ($queue.Count) { $queue.Clear(); $ui.Batch.Content = 'Открыть настроенные'; return }
+    if ($queue.Count) { $queue.Clear(); $ui.Batch.Content = (Studio-Text 'Открыть настроенные'); return }
     if (Test-Busy) { return }
     $todo = @($slots | Where-Object { $_.Configured -and (Test-SlotAvailable $_) })
-    if (!$todo.Count) { $ui.Note.Text = 'Нет настроенных слотов для открытия.'; return }
-    if (Confirm-Studio "Открыть настроенные слоты ($($todo.Count)) по очереди?") {
+    if (!$todo.Count) { $ui.Note.Text = (Studio-Text 'Нет настроенных слотов для открытия.'); return }
+    if (Confirm-Studio $(if($script:studioEnglish){"Open configured slots ($($todo.Count)) one at a time?"}else{"Открыть настроенные слоты ($($todo.Count)) по очереди?"})) {
         foreach ($s in $todo) { $queue.Enqueue($s.Slot) }
         $script:batchAt = [datetime]::UtcNow
-        $ui.Batch.Content = 'Отменить очередь'
+        $ui.Batch.Content = (Studio-Text 'Отменить очередь')
     }
 })
 $ui.Refresh.Add_Click({ Request-Refresh })
 $ui.Auto.Add_Click({
     $script:AutoLimits = !$script:AutoLimits
-    if ($script:AutoLimits) { $script:NextLimitsAt = [datetime]::UtcNow; $ui.Auto.Content = 'Приостановить автообновление' }
-    else { $ui.Auto.Content = 'Включить автообновление · 60 с' }
+    if ($script:AutoLimits) { $script:NextLimitsAt = [datetime]::UtcNow; $ui.Auto.Content = (Studio-Text 'Приостановить автообновление') }
+    else { $ui.Auto.Content = (Studio-Text 'Включить автообновление · 60 с') }
 })
 $ui.Apply.Add_Click({
     if (Test-Busy) { return }
     if ($ui.Amount.Text -notmatch '^\d{1,3}$' -or [int]$ui.Amount.Text -notin (1..500)) {
-        [void]$ui.Amount.Focus(); $ui.Amount.SelectAll(); $ui.Note.Text = 'Введите число от 1 до 500.'; return
+        [void]$ui.Amount.Focus(); $ui.Amount.SelectAll(); $ui.Note.Text = (Studio-Text 'Введите число от 1 до 500.'); return
     }
     $want = [int]$ui.Amount.Text
     [void](Update-ProfileWindows $slots (Get-ProfileWindows))
@@ -1440,7 +1772,7 @@ $ui.Apply.Add_Click({
     $ui.Amount.Text = [string]$want
     Save-Config -Path $script:CfgFile -Cfg $script:Cfg
     Set-StudioOptions $false
-    $ui.Note.Text = "Слотов: $want (с учётом активных)."
+    $ui.Note.Text = $(if($script:studioEnglish){"Slots: $want (including active slots)."}else{"Слотов: $want (с учётом активных)."})
     Invoke-StudioWork resize
 })
 $ui.Mode.Content = $modes[$script:Cfg.default_mode] + '  ▾'
@@ -1473,7 +1805,7 @@ $win.Add_PreviewKeyDown({
         return
     }
     if ($_.Key -eq 'F' -and [Windows.Input.Keyboard]::Modifiers -eq 'Control') { [void]$ui.Search.Focus(); $ui.Search.SelectAll() }
-    elseif ($_.Key -eq 'Escape') { if ($script:pendingReady) { $ui.Note.Text='Быстрый запуск отменён.'; $script:pendingReady=$false }; $ui.Search.Clear(); [void]$ui.Profiles.Focus() }
+    elseif ($_.Key -eq 'Escape') { if ($script:pendingReady) { $ui.Note.Text=(Studio-Text 'Быстрый запуск отменён.'); $script:pendingReady=$false }; $ui.Search.Clear(); [void]$ui.Profiles.Focus() }
     elseif ($_.Key -eq 'F5') { if (!$_.IsRepeat) { Request-Refresh } }
     elseif ($_.Key -eq 'Return') {
         if ([Windows.Input.Keyboard]::FocusedElement -is [Windows.Controls.Button] -and !$ui.Quick.IsKeyboardFocused) {return}
@@ -1484,7 +1816,7 @@ $win.Add_PreviewKeyDown({
 $win.Add_Closing({
     if (($jobPS -and $operationName -in 'reset','enable') -or ($script:featureJobs.ContainsKey('auto') -and $script:featureJobs.auto.Operation -ne 'get')) {
         $_.Cancel = $true
-        $ui.Note.Text = 'Дождитесь завершения изменения профиля перед закрытием Studio.'
+        $ui.Note.Text = (Studio-Text 'Дождитесь завершения изменения профиля перед закрытием Studio.')
     }
 })
 $win.Add_ContentRendered({ if (!$timer.IsEnabled) { Invoke-StudioWork opening; $timer.Start() } })

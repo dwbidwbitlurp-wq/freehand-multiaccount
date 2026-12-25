@@ -60,7 +60,7 @@ python3 "$SCRIPT_DIR/install-chat.py" "${FH_CHAT_MODE:-Keep}"
 
 STUDIO_DIR="$HOME/.local/share/fh-studio"
 install -d -m 0700 "$STUDIO_DIR"
-install -m 0600 "$SCRIPT_DIR/studio.py" "$SCRIPT_DIR/studio.css" "$SCRIPT_DIR/studio.js" "$STUDIO_DIR/"
+install -m 0600 "$SCRIPT_DIR/studio.py" "$SCRIPT_DIR/studio.css" "$SCRIPT_DIR/studio.js" "$SCRIPT_DIR/agents/web_language.py" "$STUDIO_DIR/"
 
 echo "[WSL] Installing multi-account helper scripts into $BIN_DIR..."
 for name in fh-open-browser fh-slot fh-freehand-web fh-slots-json fh-refresh-limits fh-status fh-stop fh-reset fh-profile fh-usage-stats; do

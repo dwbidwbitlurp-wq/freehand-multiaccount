@@ -33,6 +33,8 @@ if preview:
     preview_arg = preview if linux else subprocess.check_output(
         ["wslpath", "-w", preview], text=True
     ).strip()
+lang=os.environ.get('FH_PREVIEW_LANG','ru') if preview else 'ru'
+screen=os.environ.get('FH_PREVIEW_SCREEN','auto')
 root = Path(__file__).resolve().parents[1] / "wsl/agents"
 with (
     tempfile.TemporaryDirectory(prefix="fh-test-ui-") as tmp,
@@ -82,16 +84,19 @@ with (
     target = h / ".freehand-2/sessions"
     d = session.create(work, interactive=True, web=True)
     session.set_title(d, "TEST_CHAT_A")
+    question,answer='TEST_QUESTION','TEST_REPLY'
+    if preview:
+        question,answer=(('Что осталось перед релизом?', 'Проверки пройдены. Осталось собрать пакет и проверить установку на чистой системе.') if lang=='ru' else ('What is left before the release?', 'All checks passed. Next, build the package and verify installation on a clean system.'))
     agent = Agent(d)
     agent.log_to_stderr = False
     agent.start()
     with agent._session_lock():
         agent.items = [
-            {"role": "user", "content": "TEST_QUESTION"},
-            {"role": "assistant", "content": "TEST_REPLY"},
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": answer},
         ]
-        agent.journal("user", text="TEST_QUESTION", ts=1700000000)
-        agent.journal("assistant", text="TEST_REPLY", ts=1700000004)
+        agent.journal("user", text=question, ts=1700000000)
+        agent.journal("assistant", text=answer, ts=1700000004)
         agent.meta.update(turn=1, status="idle")
         agent.save_transcript()
         agent.save_meta()
@@ -111,6 +116,24 @@ with (
                     linked=hours is not None,blocked=n==7)
     auto_chat.profile = demo_quota
     auto_chat.slots = lambda: range(1,8)
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    mock_ctrl=SimpleNamespace(dir=h,agent=SimpleNamespace(cfg={}),busy=True,_studio_wire=None)
+    handler=SimpleNamespace(hub=SimpleNamespace(controllers={'test':mock_ctrl}))
+    def meter():return server.Handler.post(handler,['api','fh-plan-cache'],{'id':'test','slot':7})
+    state={'mode':'off','current':3,'order':[dict(n=n,key=str(n)) for n in (1,2,3)]}
+    with patch.object(auto_chat,'shared',return_value=True),patch.object(auto_chat,'_raw_load',return_value=state), \
+          patch.object(auto_chat,'refresh',side_effect=AssertionError('No provider calls')):
+        assert meter()['slot']==1 and not meter()['windows']
+        state['mode']='auto'
+        assert meter()['slot']==3 and meter()['windows'][0]['used_percent']==0
+        mock_ctrl._studio_wire={'live':True,'api_slot':2}
+        assert meter()['slot']==2 and meter()['windows'][0]['used_percent']==5
+        assert set(meter())=={'slot','plan','state','windows'}
+        state['order'][1]['key']='account changed'
+        assert not meter()['windows']
+        state['mode']='off';assert meter()['slot']==1
+    print('PASS local plan: window, Auto route, live wire, missing and changed identity')
     # Different conversations with the same title, one pinned, one ordinary.
     a = session.create(work, interactive=True, web=True)
     session.set_title(a, "TEST_CHAT_A")
@@ -146,6 +169,14 @@ with (
     (jobs / "request.txt").write_text("CHECK_TASK")
     # Draw a second slot's view of a first slot helper, use only a temporary profile.
     os.environ.update(FH_SLOT="2", FREEHAND_HOME=str(h / ".freehand-2"))
+    if preview:
+        (conf/'ui-language').write_text(lang)
+        ru=lang=='ru'
+        for entry,label in [(d,'Релиз приложения' if ru else 'Release checklist'),(a,'Обзор проекта' if ru else 'Project overview')]:
+            folder=h/'.freehand-shared/sessions'/entry.name
+            session.set_title(folder,label)
+        for f in jobs.iterdir():
+            if f.is_file():f.write_text(f.read_text().replace('CHECK_TASK','Проверить сборку' if ru else 'Verify the release build').replace('CHECK_RESULT','Проверки пройдены.' if ru else 'All checks passed.').replace('PUBLIC_STEP','Тесты' if ru else 'Tests').replace('mock-snapshot','gpt-6.3-astra').replace('mock-model','gpt-6.3-astra'))
     page, mime = server.STATIC["/app.js"]
     assert page.count(b"// fh-fast-history:") == 1 and b"view.paced" not in page
     base_page = page
@@ -465,16 +496,32 @@ window.addEventListener('load',async()=>{
 """.encode()
     if preview or serve:
         # The real web UI, using the same temporary profiles and service stubs.
-        page = base_page + r"""
+        # Screenshots only: populate real controls with local, fictional data.
+        page = base_page + ('\nconst scene='+json.dumps(screen)+';').encode() + r"""
 window.addEventListener('load',()=>{
+  const q=s=>document.querySelector(s);
   let stage=0;
   const timer=setInterval(()=>{
-    const pinned=document.querySelector('#pinned-list .row'), auto=document.querySelector('#fh-auto');
-    if(stage===0&&pinned){pinned.click();stage=1;}
-    if(stage===1&&auto&&!auto.hidden&&view.state?.id===view.session){auto.click();stage=2;}
-    if(stage===2&&document.querySelector('dialog[open].fh-routing .fh-auto-card')){
-      clearInterval(timer);document.body.dataset.test='preview';
+    const pinned=q('#pinned-list .row'), auto=q('#fh-auto');
+    if(stage===0&&pinned){
+      if(scene==='start'){q('#new').click();stage=3;return;}
+      pinned.click();stage=1;
     }
+    if(stage===1&&auto&&!auto.hidden&&view.state?.id===view.session&&q('#log .say')){
+      setState({...view.state,model:'gpt-6.3-astra',service:'ChatGPT plan',efforts:['low','medium','high','xhigh'],reasoning_effort:'high'});
+      if(scene==='models')q('#model').click();
+      if(scene==='chat')window.freehandPanels.openPanel('agents');
+      if(scene==='auto')auto.click();stage=2;
+    }
+    if(stage===2){
+      if(scene==='auto'){
+        const details=q('.fh-route-advanced');if(!details)return;details.open=true;
+      }else if(scene==='chat'&&!q('.fh-job'))return;
+      else if(scene==='models'&&!q('.studio-fast'))return;
+      if(!q('#service .quota-ring[data-slot]'))return;
+      stage=3;
+    }
+    if(stage===3){clearInterval(timer);document.body.dataset.test='preview';}
   },100);
 });
 """.encode()
@@ -523,6 +570,9 @@ window.addEventListener('load',()=>{
             assert p.returncode == 0 and Path(preview).is_file(), p.stderr.decode("utf8", "replace")[-1200:]
             # A browser error page can also produce a PNG. Confirm the actual
             # fixture opened its synthetic Auto dialog before reporting success.
+            assert ('Shared · #' in page)==(lang=='en') and 'TEST_QUESTION' not in page
+            if screen!='start':assert question in page and answer in page
+            assert 'CHECK_TASK' not in page
             assert 'data-test="preview"' in page, "Auto fixture did not render"
             with Path(preview).open("rb") as png:
                 header = png.read(24)

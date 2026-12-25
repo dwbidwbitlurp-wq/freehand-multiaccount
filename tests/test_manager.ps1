@@ -97,6 +97,37 @@ $mismatchSlot = [PSCustomObject]@{
 $rMis = Format-LimitsSummary -SlotObj $mismatchSlot
 Assert-Eq $rMis.Color "Red" "mismatch color"
 if ($rMis.Text -notmatch "другая почта") { throw "Missing mismatch warning: $($rMis.Text)" }
+& {
+    # Exercise LibraryOnly with an isolated config and no real WSL calls.
+    $fixture = Join-Path $PSScriptRoot ('.language-' + [guid]::NewGuid().ToString('N') + '.json')
+    function wsl.exe {
+        if ($args[0] -eq '-l') { return 'Synthetic' }
+        $script:syncCommand = $args[-1]
+    }
+    try {
+        . (Join-Path $RepoRoot 'windows\freehand-manager.ps1') -ConfigPath $fixture -LibraryOnly
+        Assert-Eq $script:Cfg.ui_language 'ru' 'language default'
+        foreach ($lang in 'en','ru') {
+            Set-FhLanguage -Language $lang
+            Assert-Eq (Load-Config $fixture).ui_language $lang 'saved language'
+            if (!$script:syncCommand.EndsWith("sh -s -- $lang")) { throw 'Incorrect WSL language' }
+            if ($lang -eq 'en') {
+                Assert-Eq (Format-WindowLabel 300) '5h' 'English hours'
+                Assert-Eq (Format-ResetLeft ($now - 5)) 'reset' 'English reset'
+                foreach ($state in 'denied','signed_out','unlinked','error','pending','missing','banned','deactivated','suspended','subscription_expired','throttled') {
+                    $summary = Format-LimitsSummary @{Slot=2; SignedIn=$true; Limits=@{state=$state}}
+                    if (!$summary.Text -or $summary.Text -match '[А-Яа-яЁё]') { throw "Not localized: $state" }
+                }
+                if ((Format-LimitsSummary $okSlot).Text -notmatch '5h: 88% left.*Week: 65% left') { throw 'English quota' }
+            }
+        }
+        $rejected = $false
+        try { Set-FhLanguage -Language 'en;bad' } catch { $rejected = $true }
+        Assert-Eq $rejected $true 'reject invalid language'
+        [IO.File]::WriteAllText($fixture, '{"ui_language":"bad"}')
+        Assert-Eq (Load-Config $fixture).ui_language 'ru' 'invalid config fallback'
+    } finally { [IO.File]::Delete($fixture) }
+}
 Write-Host "  OK: all formatter cases passed." -ForegroundColor Green
 
 Write-Host "[3/4] Testing pagination helpers..." -ForegroundColor Cyan

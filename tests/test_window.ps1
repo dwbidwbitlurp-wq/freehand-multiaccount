@@ -5,7 +5,7 @@ $source = [IO.File]::ReadAllText($Manager)
 $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
 foreach ($fn in $ast.EndBlock.Statements) {
     if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $fn.Name -in 'Format-WindowLabel','Format-ResetLeft','Test-QuotaDisplayStale','Format-LimitsSummary','Write-SafeLine','Get-PageCount','Get-PageSlice',
+        $fn.Name -in 'Get-FhText','Get-LinkResultNote','Format-WindowLabel','Format-ResetLeft','Test-QuotaDisplayStale','Format-LimitsSummary','Write-SafeLine','Get-PageCount','Get-PageSlice',
             'Write-SlotLine','Write-SlotHeader','Get-SlotAccountWidth','Get-LimitLayout','Write-QuotaMeter','Write-QuotaColumns','Render-MetaLine','Render-FullScreen','Render-NoteLine',
             'Render-PromptLine','Get-ProfileWindows','Update-ServerStartup','Update-ProfileWindows','Test-SlotAvailable','Open-Slot','Test-LimitsDue','Has-LinkedLimits','Receive-BackgroundLimits') {
         . ([scriptblock]::Create($fn.Extent.Text.Replace('[Console]::SetCursorPosition(', '$script:cursor = @(')))
@@ -21,6 +21,7 @@ function Write-Host {
     if (!$NoNewline) { $script:screen += "`n" }
 }
 function Check($ok,$msg) { if (!$ok) { throw "${w}: $msg" } }
+$script:Cfg = @{ui_language='ru'}
 $lastUpdated = '12:34:56'; $freeRam = 123.45; $pageSize = 10; $script:SlotCount = 101
 $slots = @(foreach ($i in 1..101) {
     [pscustomobject]@{ Slot=$i; WindowState=@('open','closed','closed','starting','unknown')[($i-1)%5]
@@ -44,6 +45,22 @@ foreach ($script:w in 79..124) {
     Check ($lines[1].Contains('11/11') -and $lines[4].StartsWith('101 ') -and $lines[4].Contains('[обн. /]')) 'Последняя страница'
     Check (($lines[5..13] -join '').Trim().Length -eq 0) 'Очистка строк'
 }
+$script:Cfg.ui_language = 'en'
+foreach ($script:w in 79..124) {
+    foreach ($mode in 'smart','both','browser') {
+        Render-FullScreen $slots $mode $false '|' (Get-LinkResultNote 73) 'L3' 0
+        $lines = $screen.Split("`n")
+        Check ($lines.Count -eq 24 -and $screen -cnotmatch '[А-Яа-яЁё]') 'English screen'
+        foreach ($line in $lines) { Check ($line.Length -eq $w) "English width: $line" }
+        Check ($lines[3].IndexOf('Plan') -eq $lines[4].IndexOf('Limits: pending')) 'English alignment'
+        Check ($screen.Contains('[L] Language') -and $screen.Contains('[L3] Link') -and $screen.Contains('[Q]')) 'English commands'
+        Check ($lines[$RowPrompt].Trim() -eq 'Command > L3' -and $lines[$RowNote].Contains('already linked')) 'English prompt and note'
+    }
+}
+$script:screen = ''
+Render-NoteLine 'Профиль пользователя' 79
+Check ($screen.Contains('Профиль пользователя')) 'User text not translated'
+$script:Cfg.ui_language = 'ru'
 'OK: Windows PowerShell ' + $PSVersionTable.PSVersion + ', 80..125 x 25'
 
 $script:StartingSlots = @{}
