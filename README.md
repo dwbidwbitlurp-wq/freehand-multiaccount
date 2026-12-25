@@ -187,13 +187,13 @@ The primary profile is separate. Checkboxes and arrows only change reserves. In 
 
 **Приоритет** defaults to eligible profiles with a full five-hour balance, followed by the nearest five-hour reset and then unmetered profiles. Click a period or **Сброс** to change the sort, or use the arrows for manual order. The selected mode persists. Older queues without a saved mode use **Приоритет**.
 
-**Резерв** excludes profiles with 5% or less over five hours or less than 4% weekly. **Ждут сброса** lists these separately, by the reset of the blocking window (the later of the two when both are insufficient). The expected date alone does not establish eligibility.
+**Резерв** excludes profiles with 2% or less over five hours or less than 4% weekly. **Ждут сброса** lists these separately, by the reset of the blocking window (the later of the two when both are insufficient). The expected date alone does not establish eligibility.
 
 | Condition | What happens |
 |---|---|
-| Reserve: below 4% weekly or at most 5% over 5h | Skip this profile when switching. |
+| Reserve: below 4% weekly or at most 2% over 5h | Skip this profile when switching. |
 | Current: 10% or less over 5h or 2% or less weekly | Select a reserve in the background. Keep the current chat in its original tab; no new window or browser login. |
-| 5% or less over 5h or 1% or less weekly | Route subsequent calls from the main agent and helpers to the reserve. |
+| 2% or less over 5h or 1% or less weekly | Route subsequent calls from the main agent and helpers to the reserve. |
 | Quota updates lost after reserve selection | Switch without waiting for the threshold. |
 | Unknown or delayed meter | An explicit quota-exhaustion response can advance to the next selected profile. |
 
@@ -205,7 +205,7 @@ A single pass ends with the queue. **Ждать сброса** starts the next p
 
 **Subscription Sharing limit** (`subscription_sharing_usage_limit_exceeded`) is treated as a quota rejection rather than pausing on the same account. Auto immediately rotates to the next eligible selected profile (including profiles without a linked meter, or metered profiles with available quota). It only enters the 5/10 minute cyclic wait if all profiles in the queue are exhausted.
 
-With **Ждать сброса** enabled, a temporary HTTP 403 before output pauses the chat and helpers for five minutes. An ordinary 429 without a quota code, HTTP 408/500, a transient server error in the stream, DNS failure or a stream disconnect **before output** uses the selected 5/10 minute interval after native retries. Later provider deadlines take precedence. One real pending request retries on the same account first. Explicit access restrictions, partial output on these failures and uncertain tool actions are not automatically retried.
+Per-account API errors before output (HTTP 402/403/408/429/5xx, redirects, transient stream errors such as `server_overloaded` or `policy_capacity_unavailable`, temporary 401/auth refresh errors, or account-level access/subscription errors) place that profile on cooldown until the next 5/10 minute cycle (or provider `Retry-After`) and immediately rotate to the next selected profile in the queue. Global network failures before output (DNS failure, connection refused, or dropped stream) wait on the same account for the selected 5/10 minute interval and refresh the meter on wakeup. Prompt-level content/policy/safety refusals, partial output on non-quota failures, and uncertain in-flight tool actions are never replayed across accounts. Idle, stopped, or previously failed chats are never restarted by Studio Auto settings until a live turn or new message is sent.
 
 **Check now** requests a one-time check while waiting. It does not change the mode or postpone the scheduled check. Limited to once per minute per chat, respecting provider deadlines and the cooldown for quota errors without a reset date. To select **Single pass** in chat, turn off **Wait for reset**.
 

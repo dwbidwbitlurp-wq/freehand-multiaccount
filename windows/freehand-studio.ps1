@@ -1499,7 +1499,7 @@ function Load-AutoDraft{
             $same=[bool]($prior -and $prior.key -and $prior.key -eq $r.key)
             $available=[bool]($r.key -and $r.available -ne $false)
             $chosen=$same -or ($available -and $fromGlobal -and $r.selected)
-            $low=($null -ne $r.five_hour -and [double]$r.five_hour -le 5) -or ($null -ne $r.week -and [double]$r.week -lt 4) -or ($null -ne $r.left -and [double]$r.left -le 0)
+            $low=($null -ne $r.five_hour -and [double]$r.five_hour -le 2) -or ($null -ne $r.week -and [double]$r.week -lt 4) -or ($null -ne $r.other -and [double]$r.other -le 2) -or ($null -ne $r.left -and [double]$r.left -le 0)
             $paused=[bool]($script:autoTargetId -and $policy.paused_slots -contains $id)
             $unmetered=$r.status -in 'unlinked','missing' -and !$r.blocked -and $null -eq $r.left
             $ready=[bool](!$paused -and $available -and $r.ready -eq $true -and ($unmetered -or ($r.signal -and !$r.stale)) -and !$r.blocked -and !$low)

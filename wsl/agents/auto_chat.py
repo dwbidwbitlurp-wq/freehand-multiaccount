@@ -21,7 +21,7 @@ from freehand.runtime import auth
 from freehand.runtime.agent import ModelError, plan_signs, NON_RETRYABLE_CODES, USAGE_LIMIT_CODE
 from freehand.runtime.providers import HTTPStatusError, StreamFailure
 
-PREFETCH, SWITCH, EVERY = 10, 5, 10
+PREFETCH, SWITCH, EVERY = 10, 2, 10
 WEEK_ENTER, WEEK_PREFETCH, WEEK_SWITCH = 4, 2, 1
 BAD = {
     "signed_out",
@@ -146,7 +146,8 @@ def apply_policy(st, policy, anchor, source, *, verified_only=True):
         st.update(policy_version=policy['version'],version=global_version(old,policy),
                   inherit_epoch=old.get('inherit_epoch') if old.get('source')=='global' else old.get('version'))
     if old.get('manual_until',0)>time.time(): st['manual_until']=old['manual_until']
-    if old.get('service_pause'): st['service_pause']=old['service_pause']
+    if old.get('service_pause') and not old['service_pause'].get('plan_limit'):
+        st['service_pause']=old['service_pause']
     if not policy['enabled']: return
     if not policy['interval']:
         # A manual re-enable is still just a new finite pass. Re-admit only
@@ -161,19 +162,18 @@ def apply_policy(st, policy, anchor, source, *, verified_only=True):
                 held.pop(e['key'],None)
     spent={int(n) for n in holds}
     st.update(holds=holds,spent=sorted(spent),generation=old.get('generation',0)+1,warm=None)
-    if old.get('service_pause'):
-        # An active service-level rejection is not evidence that another
-        # account may take the work. Do not move its recovery trial.
-        paused=old['service_pause']['slot']
-        bound=old['service_pause'].get('key') or next((o['key'] for o in old.get('order',[]) if o['n']==paused),None)
+    if st.get('service_pause'):
+        # Preserve an active network-outage pause if the slot is still selected;
+        # if the user removed that slot, release the pause instead of bricking the chat.
+        paused=st['service_pause']['slot']
+        bound=st['service_pause'].get('key') or next((o['key'] for o in old.get('order',[]) if o['n']==paused),None)
         if any(e['n']==paused and e['key']==bound for e in order):
             st['current']=paused
         else:
-            st['reason']='recovery_profile_removed'
-            return
-    else:
+            st.pop('service_pause',None)
+    if not st.get('current'):
         for e in order:
-            if e['n']==anchor and e['n'] not in spent and pickable(profile(e['n']),e):
+            if e['n']==anchor and e['n'] not in spent and pickable(profile(e['n']),e,entering=(e['n']!=old.get('current'))):
                 st['current']=anchor; break
     if not st['current']: st['current']=next_reserve(st,None)
     if st['current']: st['reason']='selected'
@@ -265,7 +265,15 @@ def profile(n):
                 if w.get("remaining_percent") is None:
                     continue
                 if mins not in (300, 10080):
-                    other.append(float(w["remaining_percent"]))
+                    val = float(w["remaining_percent"])
+                    other.append(val)
+                    stamp = w.get("resets_at")
+                    if (
+                        val <= SWITCH
+                        and isinstance(stamp, (int, float))
+                        and 0 < stamp < 253402300800
+                    ):
+                        resets["other"] = max(resets.get("other", 0), float(stamp))
                 else:
                     value = float(w["remaining_percent"])
                     if value <= by_duration.get(mins, 100):
@@ -519,7 +527,7 @@ def options(chat, cfg, body):
                 chosen.append(
                     dict(n=n, key=p["key"], unknown=item.get("unknown") is True)
                 )
-        with edit(chat) as st:
+        with edit(chat, eligible=eligible) as st:
             if st.get("version") != body.get("version"):
                 raise ValueError(
                     "Настройки уже изменились в другом окне. Откройте их ещё раз."
@@ -730,7 +738,7 @@ def official_reset(exc, retry_at=0):
 
 
 def step(
-    chat, failed=None, version=None, failure="quota", deadline=None, generation=None, *, live_request=False
+    chat, failed=None, version=None, failure="quota", deadline=None, generation=None, *, live_request=False, plan_limit=False
 ):
     """Advance exactly once, including when several workers exhaust the same slot."""
     with edit(chat) as st:
@@ -758,11 +766,23 @@ def step(
                     st.pop('scheduled_check',None)
             return st
         if st.get("service_pause"):
-            # A meter tick cannot override a service backoff or a 403.
+            # A meter tick cannot override an active network-outage pause.
             if failed is None or _paused(st):
                 return st
             st.pop("service_pause", None)
-        entry = next(i for i in order if i["n"] == old)
+        entry = next((i for i in order if i["n"] == old), None)
+        if entry is None:
+            upcoming = next_reserve(st, old)
+            st.update(
+                current=upcoming,
+                reason="unavailable" if upcoming else ("waiting" if st.get("interval") else "unavailable"),
+                warm=None,
+            )
+            st.pop("warm_windows", None)
+            if upcoming is None and st.get("interval"):
+                now = time.time()
+                st.update(waiting_since=now, next_check=now)
+            return st
         p = profile(old)
         ready = st.get("warm")
         reason = None
@@ -803,19 +823,24 @@ def step(
             st["reason"] = "unmetered"
             return st
         spent = st["spent"]
-        # A confirmed service quota triggers one immediate coalesced,
-        # metadata-only round before selecting another identity.
-        immediate = reason in ('quota','unknown','unavailable','temporary','login') and st.get('interval') and any(e.get('verified_only') for e in order)
-        upcoming = None if immediate else next_reserve(st, old)
+        upcoming = next_reserve(st, old)
+        # Only run an immediate full scan when no reserve is already ready.
+        immediate = (
+            upcoming is None
+            and reason in ("quota", "unknown", "unavailable", "temporary", "login")
+            and bool(st.get("interval"))
+            and any(e.get("verified_only") for e in order)
+        )
         if reason:
+            now = time.time()
             if old in st.get("trial", []):
                 st["trial"] = [n for n in st["trial"] if n != old]
             if reason in ("unavailable", "login", "temporary"):
                 st["skipped"] = list(dict.fromkeys([*st.get("skipped", []), old]))
-            if st.get("interval") or reason in ("quota","login"):
+            if st.get("interval") or reason in ("quota", "login", "temporary", "unavailable"):
                 hold = {
                     "reason": reason,
-                    "since": time.time(),
+                    "since": now,
                     "windows": low_windows(p, switch=True) if p else [],
                 }
                 if reason == "login":
@@ -823,35 +848,48 @@ def step(
                     hold["auth_stamp"] = auth_stamp(old)
                 if reason == "signal":
                     hold["windows"] = watched
-                if reason == "quota" and deadline:
-                    hold["until"] = deadline
-                if reason == "quota" and p and p.get("left") is not None:
-                    hold["quota"] = {
-                        k: p[k] for k in ("five_hour", "week") if p.get(k) is not None
-                    }
-                    hold["reset"] = p.get("resets", {})
+                if reason == "quota":
+                    if plan_limit:
+                        hold["plan_limit"] = True
+                        cooldown = st["interval"] * 60 if st.get("interval") else 0
+                        until = max(now + cooldown if cooldown else 0, deadline or 0)
+                        if until > now:
+                            hold["until"] = until
+                    else:
+                        if deadline:
+                            hold["until"] = deadline
+                        if p and p.get("left") is not None:
+                            hold["quota"] = {
+                                k: p[k] for k in ("five_hour", "week") if p.get(k) is not None
+                            }
+                            hold["reset"] = p.get("resets", {})
+                elif reason in ("temporary", "unavailable", "unknown"):
+                    cooldown = st["interval"] * 60 if st.get("interval") else 0
+                    until = max(now + cooldown if cooldown else 0, deadline or 0)
+                    if until > now:
+                        hold["until"] = until
                 st["holds"] = {**st.get("holds", {}), str(old): hold}
                 if upcoming is None and st.get("interval"):
                     st["reset_priority"] = {}
-                    for entry in order:
-                        meter = profile(entry["n"])
-                        if meter and meter["key"] == entry["key"]:
-                            at = eligible_after(meter, time.time())
+                    for item in order:
+                        meter = profile(item["n"])
+                        if meter and meter["key"] == item["key"]:
+                            at = eligible_after(meter, now)
                             if at and at != float("inf"):
-                                st["reset_priority"][str(entry["n"])] = at
-                        deadline = st["holds"].get(str(entry["n"]), {}).get("until")
-                        if deadline:
-                            st["reset_priority"][str(entry["n"])] = max(
-                                deadline, st["reset_priority"].get(str(entry["n"]), 0)
+                                st["reset_priority"][str(item["n"])] = at
+                        item_deadline = st["holds"].get(str(item["n"]), {}).get("until")
+                        if item_deadline:
+                            st["reset_priority"][str(item["n"])] = max(
+                                item_deadline, st["reset_priority"].get(str(item["n"]), 0)
                             )
                     st.pop("trial", None)
-                    st["waiting_since"] = time.time()
-                    st["next_check"] = st["waiting_since"] + (0 if immediate else st["interval"] * 60)
+                    st["waiting_since"] = now
+                    st["next_check"] = now + (0 if immediate else st["interval"] * 60)
                     reason = "waiting"
             st.update(current=upcoming, reason=reason, warm=None, spent=[*spent, old])
             st.pop("warm_windows", None)
         else:
-            # Keep the running account until 5% short or 1% weekly. An already
+            # Keep the running account until 2% short or 1% weekly. An already
             # opened reserve is rechecked by pickable() on every transition.
             st["warm_windows"] = low_windows(p) if upcoming else []
             st.update(warm=upcoming, reason="low" if upcoming else "reserve")
@@ -952,22 +990,34 @@ def _unchanged(snapshot, current):
 def _ready_after_reset(p, entry, st):
     if not p or not p["signal"] or not p["linked"] or not pickable(p, entry):
         return False
-    if p["checked"] <= st["waiting_since"] and (
+    old = st.get("holds", {}).get(str(entry["n"]), {})
+    cutoff = old.get("since", st["waiting_since"]) if (old or entry["n"] in st.get("spent", [])) else st["waiting_since"]
+    if p["checked"] <= st["waiting_since"] and not (
+        entry.get("verified_only") and p["signal"] and p["checked"] > cutoff
+    ) and (
         not entry.get("verified_only") or entry["n"] in st.get("spent",[]) or
         str(entry["n"]) in st.get("holds",{})):
         return False
     # A missing window is not a reset. If an API quota rejection contradicted
     # the meters, require evidence of a reset, not the same cached balance.
-    old = st.get("holds", {}).get(str(entry["n"]), {})
     if any(p.get(w) is None for w in old.get("windows", [])):
         return False
     if not login_ready(entry["n"], old):
         return False
     if old.get("until"):
+        now = time.time()
+        if old.get("plan_limit") or old.get("reason") in ("temporary", "unavailable", "unknown"):
+            return now >= old["until"]
         return p["checked"] >= old["until"]
+    if old.get("plan_limit"):
+        interval = st.get("interval") or 5
+        return time.time() >= old.get("since", st["waiting_since"]) + interval * 60
     if old.get("quota"):
+        has_future_reset = False
         for k, prev in old["quota"].items():
             reported=old.get("reset", {}).get(k, 0)
+            if reported > old.get("since", st["waiting_since"]):
+                has_future_reset = True
             # A cached timestamp predating the actual rejection does not
             # prove that the quota rejection has since recovered. Both old
             # and Studio queues require a genuine post-rejection rollover.
@@ -976,6 +1026,9 @@ def _ready_after_reset(p, entry, st):
             )
             if p.get(k) is not None and (p[k] > prev or rolled):
                 return True
+        if not has_future_reset and any(prev >= 100 for prev in old["quota"].values()):
+            interval = st.get("interval") or 5
+            return time.time() >= old.get("since", st["waiting_since"]) + interval * 60
         return False
     return True
 
@@ -1070,7 +1123,7 @@ def _reschedule(st):
 def _scan(chat, snapshot):
     # The scan lock is separate from the settings lock: stopping and editing a
     # chat must work even when a meter is slow. No waiting on another scanner.
-    with (chat / ".state/fh-reset.lock").open("a") as lock:
+    with regular_lock(chat / ".state/fh-reset.lock") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -1096,7 +1149,7 @@ def _scan(chat, snapshot):
             results = list(map(check, entries))
         # A long batch can outlive the 20s freshness window. Never admit a
         # stale first result just because the last meter timed out. Prefer a
-        # still-current result; if all expired, revalidate the best once.
+        # still-current result; if all expired, revalidate up to 4 best entries.
         expired = []
         now = time.time()
         for entry, p in zip(entries, results):
@@ -1109,11 +1162,13 @@ def _scan(chat, snapshot):
                 ready.append(p["n"])
         if not ready and expired:
             ordering = snapshot.get('priority', 'auto')
-            entry, _ = min(expired, key=lambda pair: priority(pair[1], ordering, now))
-            fresh = check(entry)
-            if fresh:
-                checked[fresh['n']] = fresh
-                ready.append(fresh['n'])
+            for entry, _ in sorted(expired, key=lambda pair: priority(pair[1], ordering, now))[:4]:
+                fresh = check(entry)
+                if fresh:
+                    if fresh["signal"]:
+                        checked[fresh['n']] = fresh
+                    ready.append(fresh['n'])
+                    break
         with edit(chat) as st:
             if not _unchanged(snapshot, st):
                 return
@@ -1125,26 +1180,48 @@ def _scan(chat, snapshot):
             # Retain the user-approved order. Missing readers are not quota signals.
             ordering = st.get("priority", "auto")
             now = time.time()
+            prior_spent = set(st.get("spent", []))
+            prior_holds = set(st.get("holds", {}).keys())
 
             def renewed(n):
                 if ordering == "manual":
                     return (0,)
                 if n not in checked:
                     return (1,)
-                due = st.get("reset_priority", {}).get(str(n), float("inf"))
+                rp = st.get("reset_priority", {})
+                if str(n) in rp:
+                    due = rp[str(n)]
+                elif n not in prior_spent and str(n) not in prior_holds:
+                    due = 0
+                else:
+                    due = float("inf")
                 return (0, due, priority(checked[n], ordering, now))
 
             next_slot = min(ready, key=renewed)
             st["reserve_check"] = time.time() + 60 * st["interval"]
             st.pop("reset_priority", None)
+            next_spent = []
+            for e in st["order"]:
+                en = e["n"]
+                if en in ready:
+                    continue
+                if en in prior_spent or str(en) in prior_holds:
+                    next_spent.append(en)
+                    continue
+                mp = profile(en)
+                if not mp or mp["blocked"] or bool(reserve_windows(mp)):
+                    next_spent.append(en)
             st.update(
                 current=next_slot,
                 reason="reset" if next_slot in checked else "unmetered",
                 generation=st.get("generation", 0) + 1,
                 skipped=[n for n in st.get("skipped", []) if n not in ready],
-                trial=[n for n in ready if n not in checked],
+                trial=[
+                    n for n in ready
+                    if n not in checked and (n in prior_spent or str(n) in prior_holds)
+                ],
                 warm=None,
-                spent=[e["n"] for e in st["order"] if e["n"] not in ready],
+                spent=next_spent,
                 holds={
                     k: v for k, v in st.get("holds", {}).items() if int(k) not in ready
                 },
@@ -1253,6 +1330,7 @@ def _refresh_reserves(chat, snapshot):
                 st["holds"] = {
                     k: v for k, v in st.get("holds", {}).items() if k != str(n)
                 }
+                st["revived"] = st.get("revived", 0) + 1
         except (
             OSError,
             ValueError,
@@ -1497,16 +1575,27 @@ def _retry_hint(agent, enabled):
             return send(*args, **kwargs)
         except (HTTPStatusError, StreamFailure) as exc:
             # Upstream 0.1.5 normally refreshes any 401 before inspecting
-            # its code. An explicit sharing/policy refusal is not a stale login.
-            error=ModelError(exc.status if isinstance(exc,HTTPStatusError) else 200,exc.body)
-            if _hard_denial(error): raise error from None
-            if not enabled and error.code not in QUOTA: raise
+            # its code. Preserve bare StreamFailure codes and short-circuit
+            # explicit policy/account refusals (excluding expired-token codes
+            # so native 401 refresh still runs first).
+            body = exc.body
+            rewritten = False
+            if isinstance(exc, StreamFailure) and exc.code:
+                parsed = ModelError(200, body)
+                if not parsed.code:
+                    body = json.dumps({"error": {"code": exc.code, "message": body or exc.code}})
+                    rewritten = True
+            error = ModelError(exc.status if isinstance(exc, HTTPStatusError) else 200, body)
+            if _hard_denial(error) or error.code in EARLY_ACCOUNT_DENIAL_CODES:
+                raise error from None
             delay = exc.retry_after
             if (
                 isinstance(delay, (int, float))
                 and 0 < delay < 253402300800 - time.time()
             ):
                 hint[0] = time.time() + delay
+            if rewritten:
+                raise StreamFailure(exc.code, body, exc.retry_after) from None
             raise
 
     agent._send_request = wrapped
@@ -1519,52 +1608,78 @@ def _retry_hint(agent, enabled):
             del agent._send_request
 
 
+ACCOUNT_ERROR_CODES = {
+    "account_banned",
+    "account_deactivated",
+    "account_suspended",
+    "account_disabled",
+    "subscription_expired",
+    "subscription_sharing_user_not_eligible",
+    "subscription_sharing_invalid_user",
+    "chatpass_v2_scope_not_authorized",
+    "chatpass_v2_invalid_authorization_context",
+    "insufficient_quota",
+    "billing_hard_limit_reached",
+    "access_denied",
+    "permission_denied",
+    "permission_error",
+    "forbidden",
+    "authentication_error",
+    "invalid_api_key",
+    "unsupported_country_region_territory",
+}
+EARLY_ACCOUNT_DENIAL_CODES = ACCOUNT_ERROR_CODES - {"authentication_error", "invalid_api_key"}
+TRANSIENT_STREAM_CODES = {
+    "server_overloaded",
+    "policy_capacity_unavailable",
+    "rate_limit_exceeded",
+    "rate_limit_error",
+    "server_error",
+    "internal_server_error",
+    "service_unavailable",
+    "temporarily_unavailable",
+    "gateway_timeout",
+    "upstream_timeout",
+    "slow_down",
+    "capacity_exceeded",
+    "overloaded",
+}
+
+
 def _paused(st):
     pause = st.get("service_pause")
     return bool(pause and not pause.get("plan_limit") and pause["until"] > time.time())
 
 
 def _hard_denial(exc):
-    # A hard policy, sharing, access or billing rejection stays hard regardless
-    # of its HTTP status (in particular 401, 429 or an upstream 502).
-    return exc.code in NON_RETRYABLE_CODES - QUOTA or exc.code in {
+    # Prompt, request, or content/safety policy rejections apply to the request
+    # itself and must never be sprayed across other accounts.
+    return exc.code in {
         "policy_violation",
         "safety_violation",
-        "access_denied",
-        "permission_denied",
-        "forbidden",
-        "account_banned",
-        "account_deactivated",
-        "account_suspended",
-        "account_disabled",
-        "subscription_expired",
-        "unsupported_country_region_territory",
+        "content_policy_violation",
+        "invalid_request_error",
+        "context_length_exceeded",
+        "model_not_found",
+        "subscription_sharing_unsupported_capability",
+        "subscription_sharing_route_not_supported",
     }
 
 
+def _quota_error(exc):
+    return exc.status in (200, 403, 429) and exc.code in QUOTA
+
+
 def _service_error(exc, hint):
-    # Never infer quota or an account change from HTTP 403/429.
-    if _hard_denial(exc) or exc.code in QUOTA:
+    # Only global network/endpoint outages stay on the same account; per-account
+    # HTTP/stream/access errors rotate immediately to the next profile in the queue.
+    if _hard_denial(exc) or _quota_error(exc):
         return False
-    return (
-        exc.status in (403, 408, 429, 500)
-        or (exc.status in (502, 503, 504) and hint > time.time())
-        # Freehand wraps a lost stream or failed name lookup in a status-0
-        # ModelError after native retries. These are not quota failures. Never
-        # match arbitrary local errors (checkpoint, disabled profile, etc.).
-        or (exc.status == 0 and exc.body.startswith((
-            "the connection was cut before the reply was finished",
-            "the service's address could not be found (DNS)",
-            "the connection was refused (is the service running at that address?)",
-        )))
-        or (
-            exc.status == 200 and exc.code in {
-                "server_overloaded", "rate_limit_exceeded", "rate_limit_error",
-                "server_error", "internal_server_error", "service_unavailable",
-                "temporarily_unavailable", "gateway_timeout", "upstream_timeout",
-            }
-        )
-    )
+    return exc.status == 0 and exc.body.startswith((
+        "the connection was cut before the reply was finished",
+        "the service's address could not be found (DNS)",
+        "the connection was refused (is the service running at that address?)",
+    ))
 
 
 def _pause_service(chat, snapshot, exc, hint):
@@ -1576,10 +1691,9 @@ def _pause_service(chat, snapshot, exc, hint):
         ):
             return False
         prev = st.get("service_pause", {})
-        # A transient 403 is not quota exhaustion. Keep this account, even
-        # if the normal quota polling interval is ten minutes.
+        prev_until = prev.get("until", 0) if prev.get("slot") == st["current"] else 0
         delay = 300 if exc.status == 403 else st["interval"] * 60
-        until = max(now + delay, hint, official_reset(exc) or 0, prev.get("until", 0))
+        until = max(now + delay, hint, official_reset(exc) or 0, prev_until)
         st["service_pause"] = dict(slot=st["current"], status=exc.status, until=until,
                                    key=next((e["key"] for e in st["order"] if e["n"]==st["current"]),None))
     return True
@@ -1601,16 +1715,35 @@ def _wait_service(agent, chat, st):
 
 
 def _temporary(exc):
-    # Freehand has exhausted its own retries. A connection failure before
-    # any output is not evidence that the slot has exhausted its quota.
-    return exc.status in (502, 503, 504) or (
-        exc.status == 0
-        and exc.body.startswith(
-            (
-                "the service did not answer in time",
-                "the connection failed",
-                "could not reach the service:",
-                "no answer",
+    # Per-account API, redirect, capacity, access, or transport errors before
+    # output: skip this account until the next cycle and try the next profile.
+    if _hard_denial(exc) or _quota_error(exc):
+        return False
+    if exc.code in ACCOUNT_ERROR_CODES:
+        return True
+    return (
+        exc.status in (301, 302, 303, 307, 308, 402, 403, 408, 429)
+        or 500 <= exc.status < 600
+        or (
+            exc.status == 200
+            and (
+                exc.code in TRANSIENT_STREAM_CODES
+                or exc.body.startswith("the API returned a response that could not be parsed")
+            )
+        )
+        or (
+            exc.status == 0
+            and exc.body.startswith(
+                (
+                    "the service did not answer in time",
+                    "the connection failed",
+                    "could not reach the service:",
+                    "no answer",
+                    "Сейчас выполняется очистка профиля.",
+                    "Профиль отключён.",
+                    "Подключение изменилось.",
+                    "В профиле сменился аккаунт.",
+                )
             )
         )
     )
@@ -1625,6 +1758,7 @@ def attach(agent, chat):
     unsafe = False
     target = None
     draft = []
+    auth_failed = False
 
     def stream(kind, data):
         nonlocal unsafe
@@ -1648,6 +1782,8 @@ def attach(agent, chat):
         return observe(kind, data)
 
     def auth_for_request(force_refresh=False):
+        nonlocal auth_failed
+        auth_failed = False
         if not target:
             if not enabled_slot(home): raise ModelError(0,"Профиль отключён. Запрос не отправлен.")
             return credentials(force_refresh)
@@ -1655,7 +1791,13 @@ def attach(agent, chat):
         if not enabled_slot(n) or not supported(agent.cfg) or identity(n)[0] != target["key"]:
             raise ModelError(0, "Подключение изменилось. Проверьте очередь чата.")
         store = auth.Store(slot_home(n))
-        token = store.access_token(force_refresh)
+        try:
+            token = store.access_token(force_refresh)
+        except auth.NeedLogin:
+            raise
+        except auth.AuthError:
+            auth_failed = True
+            raise
         if not enabled_slot(n) or identity(n)[0] != target["key"]:
             raise ModelError(0, "В профиле сменился аккаунт.")
         return token, "chatgpt"
@@ -1674,20 +1816,22 @@ def attach(agent, chat):
             agent.items = original
 
     def call():
-        nonlocal unsafe, target
+        nonlocal unsafe, target, auth_failed
         attempted = set()
         saved = False
         resume = False
         problem = None
         version = None
         generation = 0
-        guard = None
+        revived = 0
+        guard_cm = None
         try:
             while True:
-                if guard is not None:
-                    guard.close()
-                    guard = None
+                if guard_cm is not None:
+                    guard_cm.__exit__(None, None, None)
+                    guard_cm = None
                 agent._check_cancel()
+                compacting = bool(getattr(agent, "_compacting", False))
                 if not supported(agent.cfg):
                     if not enabled_slot(home): raise ModelError(0,"Профиль отключён. Запрос не отправлен.")
                     return native()
@@ -1702,21 +1846,21 @@ def attach(agent, chat):
                 if st.get('mode')=='auto' and st.get('reason')=='recovery_profile_removed':
                     raise ModelError(0,"Восстановление ждёт исходный профиль. Запрос не отправлен.")
                 if st.get('mode')=='auto' and _paused(st):
-                    if not saved:
+                    if not saved and not compacting:
                         checkpoint(agent)
                         saved = True
                     problem = target = None
                     draft.clear()
                     before = _stamp(agent)
                     _wait_service(agent, chat, st)
-                    if agent.transcript_sha and (
+                    if not compacting and agent.transcript_sha and (
                         before is None or before != _stamp(agent)
                     ):
                         agent.load_transcript_if_edited(when="after service pause")
                     attempted.clear()
                     continue
                 if waiting(st):
-                    if not saved:
+                    if not saved and not compacting:
                         checkpoint(agent)
                         saved = True
                     problem = None
@@ -1725,23 +1869,33 @@ def attach(agent, chat):
                     before = _stamp(agent)
                     wait_for_reset(agent, chat, st)
                     # Do not read the full transcript on every failed round.
-                    if agent.transcript_sha and (
+                    if not compacting and agent.transcript_sha and (
                         before is None or before != _stamp(agent)
                     ):
                         agent.load_transcript_if_edited(when="after quota reset")
-                    resume = True
+                    if not compacting:
+                        resume = True
                     attempted.clear()
                     continue
                 active = st.get("mode") == "auto"
                 n = st.get("current") if active else home
-                if st.get("generation", 0) != generation:
-                    generation = st.get("generation", 0)
-                    attempted.clear()
                 if (
-                    not n
-                    or n in attempted
-                    or (problem and st.get("version") != version)
+                    st.get("generation", 0) != generation
+                    or st.get("revived", 0) != revived
                 ):
+                    generation = st.get("generation", 0)
+                    revived = st.get("revived", 0)
+                    attempted.clear()
+                if problem and st.get("version") != version:
+                    if active and n:
+                        version = st.get("version")
+                        generation = st.get("generation", 0)
+                        revived = st.get("revived", 0)
+                        attempted.clear()
+                        problem = None
+                    else:
+                        raise problem
+                if not n or n in attempted:
                     if problem:
                         raise problem
                     raise ModelError(
@@ -1752,12 +1906,22 @@ def attach(agent, chat):
                 if active and (n in st.get("trial", []) or st.get("service_pause")):
                     # One pending call tests recovery. The other agents keep
                     # their own context until that call has succeeded.
-                    guard = (chat / ".state/fh-trial.lock").open("a")
+                    cm = regular_lock(chat / ".state/fh-trial.lock")
+                    guard = cm.__enter__()
                     try:
                         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
-                        agent._sleep(0.5)
+                        cm.__exit__(None, None, None)
+                        agent._fh_waiting = True
+                        try:
+                            agent._sleep(0.5)
+                        finally:
+                            agent._fh_waiting = False
                         continue
+                    except BaseException:
+                        cm.__exit__(None, None, None)
+                        raise
+                    guard_cm = cm
                     fresh = load(chat)
                     if any(
                         fresh.get(k) != st.get(k)
@@ -1775,6 +1939,23 @@ def attach(agent, chat):
                 if active:
                     target = next((x for x in st["order"] if x["n"] == n), None)
                     p = profile(n)
+                    # Refresh a stale meter once only when preflight would otherwise
+                    # reject a verified_only profile (e.g. after a 5m network pause).
+                    if (
+                        target
+                        and p
+                        and not p["blocked"]
+                        and p["key"] == target["key"]
+                        and p["linked"]
+                        and not p["signal"]
+                        and target.get("verified_only")
+                        and not pickable(p, target, entering=False)
+                        and supported(agent.cfg)
+                    ):
+                        with contextlib.suppress(ModelError, OSError, ValueError):
+                            with profile_lease(n):
+                                refresh(n, target["key"])
+                        p = profile(n)
                     if (
                         not target
                         or not p
@@ -1783,41 +1964,60 @@ def attach(agent, chat):
                         or (target.get('verified_only') and not pickable(p,target,entering=False))
                         or not supported(agent.cfg)
                     ):
-                        # A meter can expire between step() and the final
-                        # preflight. No inference has started; let the shared
-                        # scanner revalidate instead of killing the live turn.
-                        if (target and target.get('verified_only') and st.get('interval')
-                                and not st.get('service_pause') and supported(agent.cfg)):
+                        # No inference has started; retire/skip this slot cleanly
+                        # instead of crashing the live turn or subagent.
+                        if target and supported(agent.cfg):
+                            exhausted = low_windows(p, switch=True) if (p and p.get("signal")) else []
+                            if not p or p["blocked"] or p["key"] != target["key"]:
+                                fail_kind = "unavailable"
+                            elif exhausted:
+                                fail_kind = "week" if "week" in exhausted else "five"
+                            else:
+                                fail_kind = "unknown"
                             target = None
-                            step(chat, failed=n, version=version, generation=generation,
-                                 failure='unknown')
-                            continue
+                            new_st = step(
+                                chat,
+                                failed=n,
+                                version=version,
+                                generation=generation,
+                                failure=fail_kind,
+                            )
+                            if (
+                                waiting(new_st)
+                                or (new_st.get("current") and new_st.get("current") not in attempted)
+                                or new_st.get("version") != version
+                                or new_st.get("generation", 0) != generation
+                                or new_st.get("revived", 0) != revived
+                            ):
+                                continue
                         raise ModelError(
                             0,
                             f"Проверьте вход и доступ профиля #{n}. Запрос не отправлен.",
                         )
                 previous = agent.meta.get("fh_api_slot", home)
                 agent._fh_api_slot = n
-                if n != previous or (
-                    active
-                    and agent.meta.get("fh_api_identity") not in (None, target["key"])
-                ):
-                    if not saved:
-                        checkpoint(agent)
-                        saved = True
-                    # Encrypted reasoning and raw response IDs belong to one account only.
-                    # Preserve every message, attachment, clock, tool call_id and output.
-                    agent.items = [
-                        {k: v for k, v in x.items() if k != "id"} if "id" in x else x
-                        for x in agent.items
-                        if x.get("type") != "reasoning"
-                    ]
-                    agent.meta["session_id"] = uuid.uuid4().hex
-                    agent.saved_len = len(agent.items)
-                if active or "fh_api_slot" in agent.meta:
-                    agent.meta["fh_api_slot"] = n
-                    agent.meta["fh_api_identity"] = target["key"] if active else None
+                if not compacting:
+                    if n != previous or (
+                        active
+                        and agent.meta.get("fh_api_identity") not in (None, target["key"])
+                    ):
+                        if not saved:
+                            checkpoint(agent)
+                            saved = True
+                        # Encrypted reasoning and raw response IDs belong to one account only.
+                        # Preserve every message, attachment, clock, tool call_id and output.
+                        agent.items = [
+                            {k: v for k, v in x.items() if k != "id"} if "id" in x else x
+                            for x in agent.items
+                            if x.get("type") != "reasoning"
+                        ]
+                        agent.meta["session_id"] = uuid.uuid4().hex
+                        agent.saved_len = len(agent.items)
+                    if active or "fh_api_slot" in agent.meta:
+                        agent.meta["fh_api_slot"] = n
+                        agent.meta["fh_api_identity"] = target["key"] if active else None
                 unsafe = False
+                auth_failed = False
                 draft.clear()
                 try:
                     if not enabled_slot(n):
@@ -1831,7 +2031,7 @@ def attach(agent, chat):
                         _retry_hint(agent, bool(st.get("interval"))) as hint,
                     ):
                         reply = attempt_with_note(resume)
-                    if guard is not None:
+                    if guard_cm is not None:
                         with edit(chat) as cur:
                             if (
                                 cur.get("version") == version
@@ -1843,69 +2043,129 @@ def attach(agent, chat):
                                     v for v in cur.get("trial", []) if v != n
                                 ]
                     return reply
-                except (auth.NeedLogin, ModelError) as exc:
-                    if st.get("mode") != "auto" or getattr(agent, "_compacting", False):
+                except (auth.NeedLogin, auth.AuthError, ModelError) as exc:
+                    if st.get("mode") != "auto":
                         raise
-                    if isinstance(exc,ModelError) and _hard_denial(exc):
+                    if isinstance(exc, ModelError) and _hard_denial(exc):
                         raise
-                    if isinstance(exc, auth.NeedLogin) or exc.status == 401:
+                    is_plan_limit = isinstance(exc, ModelError) and exc.code == USAGE_LIMIT_CODE
+                    if isinstance(exc, auth.NeedLogin):
                         failure = "login"
-                    elif exc.status in (200, 429) and exc.code in QUOTA:
+                    elif isinstance(exc, ModelError) and _quota_error(exc):
                         failure = "quota"
+                    elif isinstance(exc, ModelError) and not draft and exc.code in ACCOUNT_ERROR_CODES:
+                        failure = "unavailable"
+                    elif not draft and (
+                        auth_failed or isinstance(exc, auth.AuthError) or exc.status == 401
+                    ):
+                        failure = "temporary"
                     elif (
                         st.get("interval")
                         and not draft
                         and _service_error(exc, hint[0])
                     ):
                         agent._check_cancel()
-                        if unsafe or agent.provider.open_calls(agent.items):
+                        if unsafe or (not compacting and agent.provider.open_calls(agent.items)):
                             raise
-                        if not saved:
+                        if not saved and not compacting:
                             checkpoint(agent)
                             saved = True
                         if not _pause_service(chat, st, exc, hint[0]):
+                            live = load(chat)
+                            if live.get("mode") == "auto" and any(
+                                live.get(k) != st.get(k) for k in ("current", "version", "generation")
+                            ):
+                                version = live.get("version")
+                                generation = live.get("generation", 0)
+                                revived = live.get("revived", 0)
+                                attempted.clear()
+                                problem = None
+                                continue
                             raise
                         attempted.discard(n)
                         problem = None
                         continue
-                    elif st.get("interval") and not draft and _temporary(exc):
-                        failure = "temporary"
+                    elif not draft and _temporary(exc):
+                        failure = (
+                            "unavailable"
+                            if exc.code in ACCOUNT_ERROR_CODES
+                            or (
+                                exc.status == 0
+                                and exc.body.startswith(
+                                    (
+                                        "Профиль отключён.",
+                                        "Подключение изменилось.",
+                                        "В профиле сменился аккаунт.",
+                                    )
+                                )
+                            )
+                            else "temporary"
+                        )
                     else:
                         raise
                     agent._check_cancel()
-                    if unsafe or agent.provider.open_calls(agent.items):
+                    deadline_ts = official_reset(exc, hint[0]) if isinstance(exc, ModelError) else None
+                    if unsafe or (not compacting and agent.provider.open_calls(agent.items)):
                         # A tool may be in flight. Never replay it. Retire a
                         # confirmed exhausted slot so manual resume cannot loop.
-                        checkpoint(agent)
+                        if not compacting:
+                            checkpoint(agent)
                         if failure == "quota":
                             step(
                                 chat,
                                 failed=n,
                                 version=version,
                                 generation=generation,
-                                deadline=official_reset(exc, hint[0]),
+                                deadline=deadline_ts,
+                                plan_limit=is_plan_limit,
                             )
                         raise
                     fragment = "".join(draft)
                     if fragment.strip():
-                        if failure != "quota":
+                        if compacting or failure != "quota":
                             raise
                         preserve_text(agent, fragment)
                         saved = True
-                    elif not saved:
+                    elif not saved and not compacting:
                         checkpoint(agent)
                         saved = True
-                    resume = True
+                    if not compacting:
+                        resume = True
+                    failed_key = target["key"] if target else None
                     new = step(
                         chat,
                         failed=n,
                         version=version,
                         generation=generation,
                         failure=failure,
-                        deadline=official_reset(exc, hint[0]) if failure == "quota" else None,
+                        deadline=deadline_ts,
+                        plan_limit=is_plan_limit,
                     )
                     if new.get("version") != version:
-                        raise
+                        if new.get("mode") != "auto":
+                            raise
+                        version = new.get("version")
+                        generation = new.get("generation", 0)
+                        revived = new.get("revived", 0)
+                        same_acct = any(
+                            e["n"] == n and e["key"] == failed_key
+                            for e in new.get("order", [])
+                        )
+                        if new.get("current") == n and same_acct:
+                            new = step(
+                                chat,
+                                failed=n,
+                                version=version,
+                                generation=generation,
+                                failure=failure,
+                                deadline=deadline_ts,
+                                plan_limit=is_plan_limit,
+                            )
+                        else:
+                            attempted.clear()
+                            if new.get("current") or waiting(new):
+                                problem = None
+                                continue
                     if waiting(new):
                         # Drop the old exception (including HTTP stack) before a long wait.
                         problem = None
@@ -1913,13 +2173,15 @@ def attach(agent, chat):
                     if not new.get("current") or (
                         new["current"] in attempted
                         and generation == new.get("generation", 0)
+                        and revived == new.get("revived", 0)
                     ):
                         raise
                     problem = exc
         finally:
-            if guard is not None:
-                guard.close()
+            if guard_cm is not None:
+                guard_cm.__exit__(None, None, None)
             target = None
+            auth_failed = False
             draft.clear()
 
     agent.call_model = call

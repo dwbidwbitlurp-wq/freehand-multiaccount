@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 NAME = re.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
@@ -23,9 +24,12 @@ def read(path):
 
 
 def write(path, data):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def scope():
@@ -62,7 +66,16 @@ def status(d):
         raise ValueError('Перенаправленные данные помощника.')
     if not (d / "job.json").is_file():
         raise ValueError("Агент не найден в этом чате: " + d.name)
-    with (d / "job.lock").open("rb") as f:
+    try:
+        lock_file = (d / "job.lock").open("rb")
+    except FileNotFoundError:
+        job = read(d / "job.json")
+        if job["state"] == RUNNING:
+            job.update(
+                state="error", reply="Процесс завершился без ответа. См. " + str(d / "runner.log")
+            )
+        return job
+    with lock_file as f:
         try:
             fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -85,8 +98,19 @@ def owner_fd(background):
         if background:
             while pid > 1:
                 rec = Path(f"/proc/{pid}/stat").read_text()
-                if rec.split("(", 1)[1].rsplit(")", 1)[0] == "freehand":
+                comm = rec.split("(", 1)[1].rsplit(")", 1)[0]
+                if comm == "freehand":
                     break
+                if comm.startswith("python"):
+                    try:
+                        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\x00")
+                        if any(
+                            os.path.basename(arg) in (b"fh-freehand-web", b"freehand-web.py", b"freehand")
+                            for arg in argv[:3]
+                        ):
+                            break
+                    except OSError:
+                        pass
                 pid = int(rec.rsplit(")", 1)[1].split()[1])
             if pid <= 1:
                 return -1
@@ -118,7 +142,7 @@ def other_root(n):
 def parent_turn(chat):
     try:
         turn = read(chat / '.state/fh-turn.json')
-        if turn.get('slot') == int(os.environ.get('FH_SLOT', '0')):
+        if turn.get('active', True) and turn.get('slot') == int(os.environ.get('FH_SLOT', '0')):
             return turn.get('turn')
     except (OSError, ValueError):
         pass
@@ -164,59 +188,69 @@ def launch(d, cmd, task, effort, model):
             raise ValueError(f"{d.name} уже есть: используйте ask или другое имя.") from None
     elif not (d / "job.json").is_file():
         raise ValueError(f"{d.name}: нет такого агента.")
-    with (d / "job.lock").open("a") as lock:
-        lock_for_launch(lock, d, resume)
-        if resume and not (d / ".state/meta.json").is_file():
-            raise ValueError("Сохранённого контекста нет. Запустите агента под новым именем.")
-        (d / "stop").unlink(missing_ok=True)
-        job = dict(state=RUNNING, started=time.time(), title=" ".join(task.split())[:88])
-        if model:
-            job['requested_model'] = model
-        parent = Path(os.environ['FREEHAND_SESSION'])
-        if parent.parent == Path.home() / '.freehand-shared/sessions':
-            job['parent_turn'] = parent_turn(parent)
-        write(d / "job.json", job)
-        (d / 'activity.json').unlink(missing_ok=True)
-        fd = owner_fd(cmd == "start")
-        try:
-            py = (Path.home() / ".local/bin/freehand").resolve().with_name("python")
-            env = dict(
-                os.environ,
-                FREEHAND_SESSION=str(d),
-                FH_AGENT_CHILD="1",
-                FH_PARENT_CHAT=os.environ["FREEHAND_SESSION"],
-            )
-            child = [
-                str(py),
-                str(Path(__file__).resolve()),
-                "_worker",
-                str(fd),
-                str(int(resume)),
-                effort or "",
-            ]
-            # Never put tasks on the worker command line. In particular FH Menu's
-            # process scanner must not mistake a task mentioning web for a server.
-            with (
-                (d / "runner.log").open("ab") as log,
-                (d / "request.txt").open("w+", encoding="utf-8") as inp,
-            ):
-                inp.write(task)
-                inp.seek(0)
-                subprocess.Popen(
-                    child,
-                    env=env,
-                    stdin=inp,
-                    stdout=log,
-                    stderr=log,
-                    pass_fds=(lock.fileno(),) + ((fd,) if fd >= 0 else ()),
-                    start_new_session=True,
+    try:
+        with (d / "job.lock").open("a") as lock:
+            lock_for_launch(lock, d, resume)
+            if resume and not (d / ".state/meta.json").is_file():
+                raise ValueError("Сохранённого контекста нет. Запустите агента под новым именем.")
+            (d / "stop").unlink(missing_ok=True)
+            job = dict(state=RUNNING, started=time.time(), title=" ".join(task.split())[:88])
+            if model:
+                job['requested_model'] = model
+            parent = Path(os.environ['FREEHAND_SESSION'])
+            if parent.parent == Path.home() / '.freehand-shared/sessions':
+                job['parent_turn'] = parent_turn(parent)
+            write(d / "job.json", job)
+            (d / 'activity.json').unlink(missing_ok=True)
+            fd = owner_fd(cmd == "start")
+            try:
+                py = (Path.home() / ".local/bin/freehand").resolve().with_name("python")
+                env = dict(
+                    os.environ,
+                    FREEHAND_SESSION=str(d),
+                    FH_AGENT_CHILD="1",
+                    FH_PARENT_CHAT=os.environ["FREEHAND_SESSION"],
                 )
-        except OSError as exc:
-            write(d / "job.json", {**job, "state": "error", "reply": str(exc)})
-            raise
-        finally:
-            if fd >= 0:
-                os.close(fd)
+                child = [
+                    str(py),
+                    str(Path(__file__).resolve()),
+                    "_worker",
+                    str(fd),
+                    str(int(resume)),
+                    effort or "",
+                ]
+                # Never put tasks on the worker command line. In particular FH Menu's
+                # process scanner must not mistake a task mentioning web for a server.
+                with (
+                    (d / "runner.log").open("ab") as log,
+                    (d / "request.txt").open("w+", encoding="utf-8") as inp,
+                ):
+                    inp.write(task)
+                    inp.seek(0)
+                    subprocess.Popen(
+                        child,
+                        env=env,
+                        stdin=inp,
+                        stdout=log,
+                        stderr=log,
+                        pass_fds=(lock.fileno(),) + ((fd,) if fd >= 0 else ()),
+                        start_new_session=True,
+                    )
+            except OSError as exc:
+                write(d / "job.json", {**job, "state": "error", "reply": str(exc)})
+                raise
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+    except BaseException:
+        if not resume and not (d / "job.json").is_file():
+            for leftover in (d / "job.lock", d / "request.txt", d / "runner.log"):
+                leftover.unlink(missing_ok=True)
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        raise
 
 
 def watch(agent, d, fd, journal, parent, job):
@@ -225,10 +259,15 @@ def watch(agent, d, fd, journal, parent, job):
         poll.register(fd, select.POLLIN)
     check = 0
     following_host = False
+    partial = ""
     while True:
         if getattr(agent, '_fh_routed', False) and time.monotonic() >= check:
-            import auto_chat
-            if auto_chat.supported(agent.cfg): auto_chat.pulse(parent)
+            try:
+                import auto_chat
+                if auto_chat.supported(agent.cfg):
+                    auto_chat.pulse(parent)
+            except Exception:
+                pass
             check = time.monotonic() + 1
         owner_gone = poll.poll(300)
         if (owner_gone and getattr(agent, '_fh_waiting', False)
@@ -250,20 +289,25 @@ def watch(agent, d, fd, journal, parent, job):
         # Stop follows only the turn that created this job. A later turn in
         # another slot writes to the same journal, but does not own this worker.
         if journal:
-            for line in journal:
-                if '"interrupt"' not in line:
-                    continue
-                try:
-                    if json.loads(line).get('kind') != 'interrupt':
+            chunk = journal.read()
+            if chunk:
+                data = partial + chunk
+                parts = data.split("\n")
+                partial = parts.pop()
+                for line in parts:
+                    if '"interrupt"' not in line:
                         continue
-                except ValueError:
-                    continue
-                if 'parent_turn' in job and (not job['parent_turn'] or parent_turn(parent) != job['parent_turn']):
-                    journal.close()
-                    journal = None
-                    break
-                agent.cancel()
-                return
+                    try:
+                        if json.loads(line).get('kind') != 'interrupt':
+                            continue
+                    except ValueError:
+                        continue
+                    if 'parent_turn' in job and (not job['parent_turn'] or parent_turn(parent) != job['parent_turn']):
+                        journal.close()
+                        journal = None
+                        break
+                    agent.cancel()
+                    return
 
 
 def activity(agent, d):
@@ -355,8 +399,8 @@ def worker(d, fd, resume, effort):
         select_model(cfg, job.get('requested_model'), effort,parent)
         (d / "prompt.md").write_bytes(session.PROMPT.read_bytes())
         write(d / "config.json", cfg)
-    from helper_choice import parked
-    problem = None if parked(cfg,parent) else session.credentials_problem(cfg)
+    from helper_choice import auto_managed
+    problem = None if auto_managed(cfg, parent) else session.credentials_problem(cfg)
     if problem:
         return "error", problem
     task = sys.stdin.read()

@@ -41,7 +41,7 @@ const rows=[
  {n:2,key:'demo-2',five_hour:100,week:74,signal:true,ready:true,status:'ok',available:true,left:74,blocked:false,resets:{five_hour:t()+3600,week:t()+188000}},
  {n:1,key:'demo-1',five_hour:84,week:42,signal:true,ready:true,status:'ok',available:true,left:42,blocked:false,resets:{five_hour:t()+8900,week:t()+218000}},
  {n:3,key:'demo-3',five_hour:47,week:18,signal:true,ready:true,status:'ok',available:true,left:18,blocked:false,resets:{five_hour:t()+16000,week:t()+240000}},
- {n:4,key:'demo-4',five_hour:3,week:61,signal:true,ready:false,status:'ok',available:true,left:3,blocked:false,reserve_low:true,waiting_for:['five_hour'],resets:{five_hour:t()+820,week:t()+260000}},
+ {n:4,key:'demo-4',five_hour:2,week:61,signal:true,ready:false,status:'ok',available:true,left:2,blocked:false,reserve_low:true,waiting_for:['five_hour'],resets:{five_hour:t()+820,week:t()+260000}},
  {n:5,key:'demo-5',five_hour:null,week:null,signal:false,ready:false,status:'unlinked',available:true,left:null,blocked:false},
  {n:6,key:'demo-6',five_hour:65,week:74,signal:true,ready:false,status:'disabled',available:false,left:65,blocked:true,resets:{}},
 ];

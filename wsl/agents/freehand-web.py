@@ -9,11 +9,24 @@ sys.path.insert(0, str(ROOT))
 
 
 def web(pending, common):
+    import threading
     import transfer
     from agents_panel import agents
-    from freehand import control, server
+    from freehand import control, server, session
     from freehand.runtime.agent import SessionBusy
+    from helper_choice import auto_managed
     from shared import migrate, shared, slot, writer
+
+    _auto_auth = threading.local()
+    orig_creds_problem = session.credentials_problem
+
+    def _creds_problem(cfg):
+        if getattr(_auto_auth, "active", False):
+            return None
+        return orig_creds_problem(cfg)
+
+    if common:
+        session.credentials_problem = _creds_problem
 
     original = server.Handler.post
     send, work = control.Controller.send, control.Controller.work
@@ -65,7 +78,9 @@ def web(pending, common):
         if common and len(parts)==4 and parts[:2]==['api','sessions'] and parts[3]=='fh-auto':
             c=handler.hub.controller(parts[2])
             try:
-                return auto_chat.options(c.dir,c.agent.cfg.copy(),data)
+                with c.lock:
+                    cfg_copy = c.agent.cfg.copy()
+                return auto_chat.options(c.dir, cfg_copy, data)
             except (OSError,ValueError,KeyError,TypeError) as exc:
                 raise server.ApiError(409,str(exc) if type(exc) is ValueError else 'Не удалось прочитать очередь чата.') from None
         if parts == ["api", "fh-agents"]:
@@ -138,11 +153,18 @@ def web(pending, common):
                     )
                 if _fh_expected:
                     transfer.check(self, _fh_expected)
-                result = send(self, *a, **kw)
+                _auto_auth.active = auto_managed(self.agent.cfg, self.dir)
+                try:
+                    result = send(self, *a, **kw)
+                finally:
+                    _auto_auth.active = False
             except BaseException:
                 self.agent._fh_lease = None
                 lease.close()
                 raise
+            if not self.busy and self.agent._fh_lease is lease:
+                self.agent._fh_lease = None
+                lease.close()
             return result
 
     def protected(self, *a, **kw):

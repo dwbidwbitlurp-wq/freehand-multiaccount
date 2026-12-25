@@ -88,6 +88,15 @@ def picker(c, data):
     }
 
 
+def auto_managed(cfg, chat):
+    """True when Shared Auto controls API routing/auth for this chat."""
+    import auto_chat
+    if not chat or not shared(chat) or not auto_chat.supported(cfg):
+        return False
+    st = auto_chat.load(chat, eligible=True)
+    return st.get('mode') == 'auto'
+
+
 def parked(cfg,chat):
     # Desk and worker may share a transcript but not a provider. Defer only
     # for the exact native account type actually controlled by Shared Auto.

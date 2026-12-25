@@ -149,7 +149,7 @@ def run(home):
     assert result["current"] == 1 and result["warm"] == 2 and not opened
     assert ac.options(a, cfg, form(a))["current"] == 1 and not opened
     old = form(a)
-    cache(1, 5)
+    cache(1, 2)
     assert ac.step(a)["current"] == 2
     for payload in (old, dict(form(a), primary=checked(1), expected_current=2)):
         try:
@@ -200,7 +200,7 @@ def run(home):
     cache(4, 100, week=28)
     assert setup(a, (1, 3, 2, 4), priority="auto")["warm"] == 4
     cache(4, 100, week=1)
-    cache(1, 5)
+    cache(1, 2)
     assert ac.step(a)["current"] == 2
     for n in (3, 4):
         (ac.slot_home(n) / "limits-cache.json").unlink()
@@ -252,7 +252,7 @@ def run(home):
     assert ac.step(a)["current"] == 2
     cache(1, 10, week=7)
     assert setup(a, (1, 2, 3))["warm"] == 2
-    cache(1, 5, week=7)
+    cache(1, 2, week=7)
     assert ac.step(a)["current"] == 2
     print(
         "PASS 5h 100 / weekly 14, weekly eligibility 4 vs 3.9, preload 2, switch 1, signal loss and late reserve drop"
@@ -266,9 +266,9 @@ def run(home):
     assert ac.step(a)["warm"] is None
     cache(1, 10)
     assert ac.step(a)["warm"] == 3
-    cache(1, 5.1)
+    cache(1, 2.1)
     assert ac.step(a)["current"] == 1
-    cache(1, 5)
+    cache(1, 2)
     assert ac.step(a)["current"] == 3
     assert not opened
     cache(1, 10)
@@ -297,10 +297,10 @@ def run(home):
     with ThreadPoolExecutor(12) as pool:
         list(pool.map(ac.step, [a, b] * 10))
     assert not opened
-    cache(1, 3)
+    cache(1, 2)
     assert ac.step(a)["current"] == 3 and ac.step(b)["current"] == 3
     print(
-        "PASS 10 preloads once, 5.1 stays, 5 switches, low + error/stale, parallel independent chats share a slot"
+        "PASS 10 preloads once, 2.1 stays, 2 switches, low + error/stale, parallel independent chats share a slot"
     )
     cache(1, 80)
     cache(2, 60)
@@ -374,6 +374,13 @@ def run(home):
         restored=pref.cli(['chat-inherit',active.name],{'version':local['version']})
         assert restored['source']=='global' and restored['interval']==10
         st=ac.load(active); deadline=time.time()+300
+        # When reserves are already fresh, quota switches directly without an extra scan.
+        direct=ac.step(active,failed=st['current'],version=st['version'],deadline=deadline)
+        assert not ac.waiting(direct) and direct['current'] in (2,3)
+        assert direct['holds']['1']['until']==deadline
+        # When no reserve is ready in cache, quota triggers an immediate scan.
+        for n in (2,3,4): cache(n,None,'pending')
+        st=ac.load(active)
         waiting=ac.step(active,failed=st['current'],version=st['version'],deadline=deadline)
         assert ac.waiting(waiting) and waiting['next_check']<=time.time()
         import helper_choice
@@ -387,7 +394,7 @@ def run(home):
             if n!=4: cache(n,70)
         with patch.object(ac,'refresh',side_effect=fake_meter):
             ac._scan(active,waiting)
-        assert sorted(checked_slots)==[2,3,4] and ac.load(active)['current'] in (2,3)
+        assert sorted(checked_slots)==[3,4] and ac.load(active)['current']==3
         assert ac.load(active)['holds']['1']['until']==deadline
         # The Studio list and actual server chooser agree even when the
         # stored order is different. Manual order is intentionally untouched.
@@ -489,15 +496,10 @@ def run(home):
                 assert token=='demo_8'
                 return {'model':'server-snapshot','output':[]}
             agent._send_request=send
-            ticks=[]
-            def scan(chat,st):
-                ticks.append(1)
-                assert trace==['demo_7'] and len(ticks)==1 and st['next_check']<=time.time()
-                ac._scan(chat,st)
-            agent._sleep=lambda *_:None
-            with patch.object(ac,'schedule_scan',scan),patch.object(ac,'refresh',lambda n,key:None):
+            with patch.object(ac,'schedule_scan',side_effect=AssertionError('No extra scan when reserve #8 is ready')), \
+                    patch.object(ac,'refresh',side_effect=AssertionError('No extra meter probes when #8 is ready')):
                 agent.call_model()
-            assert trace==['demo_7','demo_8'] and row(parked)['paused_slots']==[3,7]
+            assert trace==['demo_7','demo_8'] and row(parked)['paused_slots']==[7]
             assert web(parked)['current']==8 and web(scoped)['current']==7
             with patch.object(ac,'refresh',side_effect=AssertionError('No probes on unlinked slots')):
                 only=make(0xc0b)
@@ -801,8 +803,8 @@ def run(home):
     ag = agents[0]
     setup(a, (4, 2))
     for code, http, partial in [
-        ("access_denied", 403, False),
-        ("other", 429, False),
+        ("content_policy_violation", 403, False),
+        ("safety_violation", 403, False),
         ("usage_limit_reached", 429, True),
     ]:
         called = []
@@ -831,6 +833,19 @@ def run(home):
             setup(a, (4, 2))
         else:
             assert ac.load(a)["current"] == 4
+    # Account-level 403 and generic 429 without output rotate from #4 to #2 cleanly.
+    for code, http in [("access_denied", 403), ("other", 429)]:
+        setup(a, (4, 2))
+        called = []
+        def rotate_next(token, kind, code=code, http=http):
+            called.append(token)
+            if len(called) == 1:
+                raise HTTPStatusError(http, json.dumps({"error": {"code": code}}))
+            return {"model": "rotated"}
+        ag._send_request = rotate_next
+        assert ag.call_model()["model"] == "rotated"
+        assert called == ["demo_4", "demo_2"] and ac.load(a)["current"] == 2
+    setup(a, (4, 2))
     # An active request continues, but the next call (including the worker) uses the new profile.
     in_flight = threading.Event()
     release = threading.Event()
@@ -949,7 +964,7 @@ def run(home):
     # Use real Agent.call_model with fake transport. Only the test clock advances.
     from freehand.runtime.agent import Cancelled
 
-    def pause_case(i, status, delays, interval=5):
+    def rotate_error_case(i, status, delay=None, interval=5):
         c = make(i)
         loop(c, interval, (3, 4))
         a = fake_agent(c, i + 1)
@@ -958,57 +973,43 @@ def run(home):
         moment = [time.time()]
         start = moment[0]
         sent = []
-        pauses = []
 
         def dispatch(token, kind):
-            assert token == "demo_3" and a.items[-1]["output"] == "finished once"
-            assert not any(ac.RESUME_NOTE in str(item) for item in a.items)
-            sent.append(round(moment[0] - start))
-            if len(sent) <= len(delays):
+            sent.append(token)
+            if len(sent) == 1:
+                assert token == "demo_3" and a.items[-1]["output"] == "finished once"
                 raise HTTPStatusError(
                     status,
                     '{"error":{"message":"temporary failure"}}',
-                    delays[len(sent) - 1],
+                    delay,
                 )
+            assert token == "demo_4"
             return {"model": "test"}
 
-        def fast_forward(seconds):
-            assert a._fh_waiting and seconds <= 1
-            st = ac.load(c)
-            pause = st["service_pause"]
-            assert pause["status"] == status and pause["slot"] == 3 and not st["spent"]
-            assert ac.inspect_state(st)["service_pause"] == pause
-            assert ac.step(c)["current"] == 3
-            assert (a.state_dir / "fh-handoff.json").exists()
-            if moment[0] < pause["until"] - 0.1:
-                pauses.append(round(pause["until"] - moment[0]))
-                moment[0] = pause["until"] - 0.05
-            else:
-                moment[0] = pause["until"]
-
         a._send_request = dispatch
-        a._sleep = fast_forward
         with (
             patch.object(time, "time", lambda: moment[0]),
             patch.object(ac, "checkpoint", wraps=ac.checkpoint) as check,
         ):
             assert a.call_model()["model"] == "test"
             assert check.call_count == 1
+        st = ac.load(c)
         assert (
-            not a._fh_waiting
-            and "service_pause" not in ac.load(c)
+            sent == ["demo_3", "demo_4"]
+            and not getattr(a, "_fh_waiting", False)
+            and "service_pause" not in st
+            and st["current"] == 4
+            and st["holds"]["3"]["reason"] == "temporary"
+            and st["holds"]["3"]["until"] >= start + max(interval * 60, delay or 0) - 1
             and a._send_request is dispatch
         )
-        return pauses, sent
 
-    assert pause_case(180, 403, [None, 0], 10) == ([300, 300], [0, 300, 600])
-    assert pause_case(182, 403, [720]) == ([720], [0, 720])
-    assert pause_case(184, 429, [None], 10) == ([600], [0, 600])
-    assert pause_case(186, 429, [900]) == ([900], [0, 900])
-    assert pause_case(188, 503, [765]) == ([765], [0, 765])
-    assert pause_case(190, 500, [None]) == ([300], [0, 300])
+    for idx, (status, delay, interval) in enumerate(
+        [(403, None, 10), (403, 720, 5), (429, None, 10), (429, 900, 5), (503, 765, 5), (500, None, 5), (302, None, 5)]
+    ):
+        rotate_error_case(180 + idx * 2, status, delay, interval)
     print(
-        "PASS same identity, repeat temporary 403 at 300 and 600 s, 429/500/503 backoff, Retry-After, one checkpoint"
+        "PASS per-account 403/429/500/503/302 rotate immediately to next account with cooldown hold and Retry-After"
     )
 
     # Exercise the actual transport-to-ModelError conversion after the native
@@ -1051,11 +1052,18 @@ def run(home):
                 assert a.call_model()['model']=='ok'
                 assert sent==[('demo_3',0),('demo_3',seconds)],sent
             assert not getattr(a,'_fh_waiting',False) and not ac.load(c).get('service_pause')
-    from freehand.runtime.agent import USAGE_LIMIT_CODE
+    from freehand.runtime.agent import USAGE_LIMIT_CODE, NON_RETRYABLE_CODES
     plan_body=json.dumps({'type':'error','error':{'code':USAGE_LIMIT_CODE,'type':'invalid_request_error'}})
-    for idx, exc in enumerate((
-        StreamFailure(USAGE_LIMIT_CODE,plan_body,720),
-        HTTPStatusError(429,plan_body),
+    for idx, (exc, min_wait) in enumerate((
+        (StreamFailure(USAGE_LIMIT_CODE,plan_body,720), 700),
+        (StreamFailure(USAGE_LIMIT_CODE,'',720), 700),
+        (StreamFailure('usage_limit_reached',''), 0),
+        (HTTPStatusError(429,plan_body), 290),
+        (HTTPStatusError(403,plan_body), 290),
+        (StreamFailure('server_error','{"error":{"code":"server_error"}}',471), 460),
+        (StreamFailure('policy_capacity_unavailable',''), 290),
+        (StreamFailure('permission_error','{"error":{"code":"permission_error"}}'), 290),
+        (HTTPStatusError(408,'timeout',480), 470),
     )):
         plan_chat=make(0xefa0+idx*2)
         loop(plan_chat,5,(3,4))
@@ -1063,6 +1071,7 @@ def run(home):
         plan_agent.cfg.update(stream_max_retries=0,unbounded_connection_retries=False)
         plan_agent.save_transcript()
         sent=[]
+        t0=time.time()
         def dispatch_plan(token,kind,exc=exc):
             sent.append(token)
             if len(sent)==1:
@@ -1070,28 +1079,56 @@ def run(home):
             return {'model':'ok'}
         plan_agent._send_request=dispatch_plan
         assert plan_agent.call_model()['model']=='ok'
-        assert sent==['demo_3','demo_4'],sent
+        assert sent==['demo_3','demo_4'],(idx,sent)
         plan_state=ac.load(plan_chat)
         assert not plan_state.get('service_pause') and plan_state['current']==4 and '3' in plan_state.get('holds',{})
+        if min_wait:
+            assert plan_state['holds']['3'].get('until',0) >= t0 + min_wait, (idx, plan_state['holds']['3'])
+    # Verify 100% of Freehand NON_RETRYABLE_CODES are classified (no silent fallthrough).
+    assert not (NON_RETRYABLE_CODES - ac.QUOTA - ac.ACCOUNT_ERROR_CODES - {
+        "policy_violation","safety_violation","content_policy_violation","invalid_request_error",
+        "context_length_exceeded","model_not_found","subscription_sharing_unsupported_capability",
+        "subscription_sharing_route_not_supported",
+    })
+    # Verify real Agent.call_model() AuthError -> ModelError(0, 'token refresh failed') rotates cleanly.
+    auth_chat=make(0xefc0)
+    loop(auth_chat,5,(3,4))
+    auth_agent=fake_agent(auth_chat,0xefc1)
+    auth_agent.cfg.update(stream_max_retries=0,unbounded_connection_retries=False)
+    auth_seen=[]
+    orig_access=ac.auth.Store.access_token
+    def flaky_access(store_self, force_refresh=False):
+        if store_self.root.name.endswith('-3'):
+            raise ac.auth.AuthError('token refresh failed (HTTP 500, server_error)')
+        return orig_access(store_self, force_refresh)
+    def ok_send(token,kind):
+        auth_seen.append(token)
+        return {'model':'ok'}
+    auth_agent._send_request=ok_send
+    with patch.object(ac.auth.Store,'access_token',flaky_access):
+        assert auth_agent.call_model()['model']=='ok'
+    assert auth_seen==['demo_4'] and ac.load(auth_chat)['current']==4
+    # Verify 100% 5h / 80% week with reset==0 unlocks after interval instead of permanent deadlock.
+    p100 = dict(ac.profile(1), checked=2000, signal=True, linked=True, blocked=False, stale=False,
+                five_hour=100.0, week=80.0, resets={"five_hour":0,"week":0})
+    h100 = {"reason":"quota","since":1000,"quota":{"five_hour":100.0,"week":80.0},"reset":{"five_hour":0,"week":0}}
+    with patch.object(time,'time',return_value=1305):
+        assert ac._ready_after_reset(p100, dict(checked(1), verified_only=True), {"waiting_since":1000,"interval":5,"holds":{"1":h100},"spent":[1]})
     assert not ac._paused({'service_pause':{'slot':3,'plan_limit':True,'until':time.time()+3600}})
     reconnect_case(0xeee0,StreamInterrupted())
     reconnect_case(0xeee2,urllib.error.URLError(socket.gaierror(-3,'temporary DNS failure')))
     reconnect_case(0xeee4,urllib.error.URLError(ConnectionRefusedError()))
-    reconnect_case(0xeee6,StreamFailure('server_error','{"error":{"code":"server_error"}}',471),471)
-    reconnect_case(0xeee8,HTTPStatusError(408,'timeout',480),480)
     reconnect_case(0xeeea,StreamInterrupted(),partial=True)
     reconnect_case(0xeeec,StreamInterrupted(),enabled=False)
-    print('PASS transport: interrupted stream, DNS, refusal, server_error, 408, same login, partial guard, single pass')
+    print('PASS transport: global stream/DNS/refusal pause safely; per-account plan/server/capacity/408 rotate')
 
+    # Prompt/policy refusals, partial output, in-flight tools, Stop, and Auto-off must NOT rotate.
     for i, denial in enumerate(
         (
-            "access_denied",
-            "account_deactivated",
             "content_policy_violation",
-            "subscription_sharing_usage_limit_exceeded",
-            "chatpass_v2_scope_not_authorized",
-            "subscription_sharing_user_not_eligible",
-            "insufficient_quota",
+            "policy_violation",
+            "safety_violation",
+            "context_length_exceeded",
             "partial",
             "tool",
             "stop",
@@ -1101,6 +1138,7 @@ def run(home):
         c = make(200 + i * 2)
         loop(c, 5, (3, 4))
         runner = fake_agent(c, 201 + i * 2)
+        runner.cfg.update(stream_max_retries=0, unbounded_connection_retries=False)
         seen_tokens = []
 
         def refused(token, kind):
@@ -1113,9 +1151,9 @@ def run(home):
                 runner._on_stream(
                     "response.function_call_arguments.delta", {"delta": "unfinished"}
                 )
-            status={"chatpass_v2_scope_not_authorized":401,"subscription_sharing_user_not_eligible":502,
-                    "insufficient_quota":429}.get(denial,403)
-            raise HTTPStatusError(status, json.dumps({"error": {"code": denial}}))
+            if denial in ("stop", "off"):
+                raise StreamInterrupted()
+            raise HTTPStatusError(403, json.dumps({"error": {"code": denial}}))
 
         def interrupt(t):
             assert denial in ("stop", "off") and runner._fh_waiting
@@ -1139,8 +1177,40 @@ def run(home):
             assert ac.load(c)["mode"]=="off" and ac.load(c)["service_pause"]["slot"]==3
         elif denial != "stop":
             assert "service_pause" not in ac.load(c)
+
+    # Account-level access/subscription errors skip the broken account and rotate immediately.
+    for i, acc_err in enumerate(
+        (
+            "access_denied",
+            "account_deactivated",
+            "subscription_expired",
+            "chatpass_v2_scope_not_authorized",
+            "subscription_sharing_user_not_eligible",
+            "insufficient_quota",
+        )
+    ):
+        c = make(220 + i * 2)
+        loop(c, 5, (3, 4))
+        runner = fake_agent(c, 221 + i * 2)
+        seen_tokens = []
+        status = {
+            "chatpass_v2_scope_not_authorized": 401,
+            "subscription_sharing_user_not_eligible": 502,
+            "insufficient_quota": 429,
+        }.get(acc_err, 403)
+
+        def acct_failed(token, kind, st_code=status, code=acc_err):
+            seen_tokens.append(token)
+            if len(seen_tokens) == 1:
+                raise HTTPStatusError(st_code, json.dumps({"error": {"code": code}}))
+            return {"model": "ok"}
+
+        runner._send_request = acct_failed
+        assert runner.call_model()["model"] == "ok"
+        assert seen_tokens == ["demo_3", "demo_4"], (acc_err, seen_tokens)
+        assert ac.load(c)["holds"]["3"]["reason"] == "unavailable"
     print(
-        "PASS no retry on hard denial, partial text or tool, Stop/Auto-off cancel service wait"
+        "PASS prompt/policy/partial/tool/Stop/Auto-off stay guarded; account errors rotate with hold"
     )
 
     # No extra wake-ups on either side of the deadline: one real request
@@ -1150,7 +1220,7 @@ def run(home):
     start = time.time()
     clock = [start]
     assert ac._pause_service(
-        concurrent, ac.load(concurrent), ModelError(403, "temporary"), 0
+        concurrent, ac.load(concurrent), ModelError(0, "the connection was cut before the reply was finished"), 0
     )
     clock[0] = ac.load(concurrent)["service_pause"]["until"] - 1
     peers = [fake_agent(concurrent, n) for n in (241, 242, 243)]
@@ -1194,8 +1264,7 @@ def run(home):
         "PASS three agents sleeping, one shared recovery request, every pending job completed once"
     )
 
-    # All three requests have already been sent when the first error lands.
-    # The longest Retry-After wins regardless of the order of the failures.
+    # All three requests hit global network errors concurrently: single recovery.
     def conflicting_deadlines():
         c=make(0xef00)
         loop(c,5,(3,4))
@@ -1207,7 +1276,11 @@ def run(home):
         release=threading.Event()
         probe=threading.Event()
         peers=[fake_agent(c,0xef01+i) for i in range(3)]
-        errors=[HTTPStatusError(403,'temporary'),HTTPStatusError(429,'temporary',725),StreamInterrupted()]
+        errors=[
+            StreamInterrupted(),
+            urllib.error.URLError(socket.gaierror(-3,'temporary DNS failure')),
+            urllib.error.URLError(ConnectionRefusedError()),
+        ]
         seen=[[] for _ in peers]
         def dispatch(i,token,kind):
             assert token=='demo_3' and peers[i].items[-1]['output']=='finished once'
@@ -1235,22 +1308,22 @@ def run(home):
             jobs=[pool.submit(a.call_model) for a in peers]
             try:
                 all_waiting.wait()
-                assert ac.load(c)['service_pause']['until']==start+725
+                assert ac.load(c)['service_pause']['until']==start+300
                 assert seen==[[0],[0],[0]]
-                moment[0]=start+725
+                moment[0]=start+300
                 timer.set()
                 assert probe.wait(5)
                 time.sleep(.10)
                 assert sum(map(len,seen))==4
                 release.set()
                 assert all(j.result(timeout=5)['model']=='ok' for j in jobs)
-                assert seen==[[0,725]]*3
+                assert seen==[[0,300]]*3
                 assert not ac.load(c).get('service_pause') and not ac.load(c)['spent']
             finally:
                 timer.set();release.set()
                 for a in peers:a.cancel()
     conflicting_deadlines()
-    print('PASS simultaneous 403 / 429 / stream disconnect, longest pause, single recovery, three unique completions')
+    print('PASS simultaneous global network outages, single recovery, three unique completions')
 
     # Both meters refresh between scans. The five-hour reset must not win
     # merely because it was listed before the earlier weekly reset.

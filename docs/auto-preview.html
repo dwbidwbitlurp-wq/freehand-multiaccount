@@ -2130,7 +2130,7 @@ const rows=[
  {n:2,key:'demo-2',five_hour:100,week:74,signal:true,ready:true,status:'ok',available:true,left:74,blocked:false,resets:{five_hour:t()+3600,week:t()+188000}},
  {n:1,key:'demo-1',five_hour:84,week:42,signal:true,ready:true,status:'ok',available:true,left:42,blocked:false,resets:{five_hour:t()+8900,week:t()+218000}},
  {n:3,key:'demo-3',five_hour:47,week:18,signal:true,ready:true,status:'ok',available:true,left:18,blocked:false,resets:{five_hour:t()+16000,week:t()+240000}},
- {n:4,key:'demo-4',five_hour:3,week:61,signal:true,ready:false,status:'ok',available:true,left:3,blocked:false,reserve_low:true,waiting_for:['five_hour'],resets:{five_hour:t()+820,week:t()+260000}},
+ {n:4,key:'demo-4',five_hour:2,week:61,signal:true,ready:false,status:'ok',available:true,left:2,blocked:false,reserve_low:true,waiting_for:['five_hour'],resets:{five_hour:t()+820,week:t()+260000}},
  {n:5,key:'demo-5',five_hour:null,week:null,signal:false,ready:false,status:'unlinked',available:true,left:null,blocked:false},
  {n:6,key:'demo-6',five_hour:65,week:74,signal:true,ready:false,status:'disabled',available:false,left:65,blocked:true,resets:{}},
 ];
@@ -2183,8 +2183,8 @@ function fhResetLabel(p,key){
   return reset;
 }
 // Routing belongs to this conversation. Changing it never stops a running agent.
-const fhRouteNotes={disabled:'Профиль выключен в Studio',waiting:'Ждём сброса лимитов',login:'Пропущен профиль без входа',unavailable:'Пропущен недоступный профиль',reset:'Лимиты восстановились',checking:'Ожидание свежих данных',unmetered:'Без подтверждённых лимитов: ждём проверки',low:'Резерв выбран. Переход: 5% за 5 ч, 1% за неделю или потеря показаний.',
-  five:'Осталось 5% или меньше за 5 часов',week:'Остался 1% или меньше за неделю',skip_week:'Пропущен резерв: меньше 4% за неделю',signal:'После выбора резерва потеряны данные о лимитах',
+const fhRouteNotes={disabled:'Профиль выключен в Studio',waiting:'Ждём сброса лимитов',login:'Пропущен профиль без входа',unavailable:'Пропущен недоступный профиль',reset:'Лимиты восстановились',checking:'Ожидание свежих данных',unmetered:'Без подтверждённых лимитов: ждём проверки',low:'Резерв выбран. Переход: 2% за 5 ч, 1% за неделю или потеря показаний.',
+  five:'Осталось 2% или меньше за 5 часов',week:'Остался 1% или меньше за неделю',skip_week:'Пропущен резерв: меньше 4% за неделю',signal:'После выбора резерва потеряны данные о лимитах',
   quota:'API сообщил об исчерпании квоты',reserve:'Мало лимита, резервов нет',
   blocked:'Проверьте доступ к профилю',unknown:'Нет подтверждённых лимитов',error:'Проверьте очередь'};
 let fhAutoBusySid=null,fhAutoFailureSid=null,fhAutoFailureStamp=null;
@@ -2417,7 +2417,7 @@ const fhChooseRoute=guard(async ()=>{
         return p=>{
           const value=p[key],weekly=key==='week';
           text(cell,percent(value));
-          cell.dataset.level=value==null?'missing':value<=(weekly?1:5)?'empty':
+          cell.dataset.level=value==null?'missing':value<=(weekly?1:2)?'empty':
             (weekly?value<4:value<=10)?'low':'ok';
           const reset=fhResetLabel(p,key),old=meter.querySelector('.fh-reset');
           if(!reset)old?.remove();
@@ -2565,7 +2565,7 @@ const fhChooseRoute=guard(async ()=>{
     guide.append(el('summary','','Как работает'),
       el('p','','«Все» включает и ожидающих. Сбой или временный пропуск не снимает галочку. Стрелки задают ручной порядок независимо от статуса.'),
       el('p','','Приоритет: полные 5 ч, затем ближайший сброс. Без показаний — после готовых. Если не хватает обоих лимитов, ждём обоих сбросов. Галочки и стрелки меняют только резерв. После выключения каждый агент использует аккаунт своего сервера.'),
-      el('p','','Окно читает кэш примерно раз в 10 с, без отдельной проверки лимитов. Резерв → переход: 5 ч — 10% → 5%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
+      el('p','','Окно читает кэш примерно раз в 10 с, без отдельной проверки лимитов. Резерв → переход: 5 ч — 10% → 2%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
       el('p','','Переход без открытия новых вкладок. Если после выбора резерва пропали данные, переход сразу. Профили без подтверждённых лимитов сохраняются в списке, но ждут проверки.'),
       el('p','','Нажмите на лимит, чтобы отсортировать по остатку, или на «Сброс» — по ближайшему времени. При наведении — точная дата. Без подтверждённых показаний ждём проверки. Если сервис указал срок сброса, ждём до него.'),
       el('p','','Очередь общая для чата и его помощников. Оставьте исходный сервер включённым.'));

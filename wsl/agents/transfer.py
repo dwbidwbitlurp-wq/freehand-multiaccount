@@ -58,10 +58,17 @@ def action(c):
     return dict(kind="resume", revision=signature(d))
 
 
-def has_workers(d, n):
+def has_workers(d, n, turn=None):
     folders = [slot_home(n) / "fh-workers" / d.name / "agents"] if shared(d) else [d / "agents"]
     for root in folders:
         for path in root.glob("*/job.lock"):
+            if turn:
+                try:
+                    job = read(path.with_name("job.json"))
+                    if job.get("parent_turn") and job["parent_turn"] != turn:
+                        continue
+                except (OSError, ValueError):
+                    pass
             try:
                 with path.open("rb") as lock:
                     fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -103,13 +110,13 @@ class Turn:
     def listen(self):
         import auto_chat
         with self.signal, self.server:
-            while True:
-                auto_chat.tick(self.c)
+            while not self.closed:
                 ready, _, _ = select.select([self.server, self.signal], [], [], 1.0)
-                if not ready:
-                    continue
-                if self.signal in ready:
+                if self.signal in ready or self.closed:
                     return
+                if not ready:
+                    auto_chat.tick(self.c)
+                    continue
                 peer, _ = self.server.accept()
                 with peer, contextlib.suppress(OSError):
                     peer.settimeout(1)
@@ -208,7 +215,7 @@ def request_stop(c, expected):
         if not rec.get("active"):
             if rec.get("target") != slot():
                 raise ValueError("Задача уже завершилась. Новая отправка не нужна.")
-            if not has_workers(c.dir, expected["source"]) and not c.locked_elsewhere():
+            if not has_workers(c.dir, expected["source"], expected["revision"]) and not c.locked_elsewhere():
                 # The writer is dropped just after publication of the receipt.
                 with (BASE / "locks" / c.dir.name).open("rb") as lock:
                     try:
@@ -287,7 +294,8 @@ def handle(c, body, guarded):
             or body.get("revision") != expected["revision"]
         ):
             raise ValueError(STALE)
-        problem = session.credentials_problem(c.agent.cfg)
+        from helper_choice import auto_managed
+        problem = None if auto_managed(c.agent.cfg, c.dir) else session.credentials_problem(c.agent.cfg)
         if problem:
             raise control.ControlError(problem)
         if c.shell_proc is not None or c.queued:
