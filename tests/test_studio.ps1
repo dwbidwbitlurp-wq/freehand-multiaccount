@@ -158,7 +158,7 @@ try {
     $slots[0] | Add-Member NoteProperty Disabled $true -Force
     $slots[0] | Add-Member NoteProperty SubscriptionExpiresAt $null -Force
     Show-StudioRows -Rebuild
-    if ($rows[0].Status -ne 'Выключен' -or $rows[0].CanOpen -or $rows[0].Expiry -notmatch 'недоступна') { throw 'Disabled / unknown expiry' }
+    if ($rows[0].Status -ne 'Выключен' -or $rows[0].CanOpen -or ($rows[0].PSObject.Properties.Name -contains 'Expiry')) { throw 'Disabled / no expiry label' }
     if ($script:FixtureCaptureDir) {
         $oldCache=$script:InitialCache; $oldWarning=$script:LimitsWarning
         $script:InitialCache=$false; $script:LimitsWarning=''
@@ -215,6 +215,13 @@ try {
         Save-FixtureScreenshot 'studio-auto-advanced-demo.png'
         $ui.AutoAdvanced.IsExpanded=$false
     }
+    if($ui.TabAuto.Foreground -isnot [Windows.Media.LinearGradientBrush]){throw 'Global Auto gradient missing'}
+    $saved=$script:autoData
+    Set-AutoData ([pscustomobject]@{Global=$saved.Global;Chats=@($saved.Chats[0],
+      [pscustomobject]@{id='general';title='Shared';source='global';mode='off'},
+      [pscustomobject]@{id='custom';title='Personal';source='chat';mode='auto'})})
+    if(($ui.AutoTargets.Items.Id -join ',') -ne ',custom,general,synthetic-chat' -or !$ui.AutoTargets.Items[1].Badge -or !$ui.AutoTargets.Items[2].Badge -or $ui.AutoTargets.Items[3].Badge){throw 'Chat status order'}
+    Set-AutoData $saved
     # Use unsorted synthetic rows. Auto ranks match the backend; switching
     # to manual via the arrow must not sort the array a second time.
     $savedGlobal=$script:autoData
@@ -247,6 +254,17 @@ try {
     Show-Stats $script:statsData
     if($ui.StatsCurrent.Text -notmatch 'В архиве: 2' -or $ui.StatsMonths.Children.Count -lt 11 -or $ui.StatsToday.Text -notmatch '0 токенов' -or $ui.StatsKnown.Text -notmatch '3 из 4'){throw 'Statistics calendar or reporting coverage'}
     Select-StudioTab stats
+    if($ui.TabAuto.Foreground -is [Windows.Media.LinearGradientBrush]){throw 'Global off has gradient'}
+    $sample=$ui.StatsHeatmap.Children[20]
+    $move=[Windows.Input.MouseEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice,0)
+    $move.RoutedEvent=[Windows.Input.Mouse]::MouseMoveEvent
+    $sample.RaiseEvent($move)
+    if($ui.StatsToday.Text -notmatch '42 токенов'){throw 'Calendar hover'}
+    $leave=[Windows.Input.MouseEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice,0)
+    $leave.RoutedEvent=[Windows.Input.Mouse]::MouseLeaveEvent
+    $ui.StatsHeatmap.RaiseEvent($leave)
+    if($ui.StatsToday.Text -notmatch '0 токенов'){throw 'Calendar restore'}
+    if($sample.Tag -notmatch '42 токенов' -or [Windows.Controls.ToolTipService]::GetInitialShowDelay($sample) -gt 100){throw 'Slow or incorrect calendar hover'}
     if ($ui.StatsPane.Visibility -ne 'Visible' -or $ui.StatsHeatmap.Children.Count -ne 365 -or $ui.StatsTokens.Text -ne '123' -or $ui.StatsStatus.Text -notmatch 'неполная' -or $ui.StatsHeatmap.Children[0].ToolTip -notmatch 'нет сведений' -or $ui.StatsHeatmap.Children[364].ToolTip -notmatch '0 токенов') { throw 'Statistics / missing day' }
     if ($script:FixtureCaptureDir) {
         $now=[DateTimeOffset]::UtcNow

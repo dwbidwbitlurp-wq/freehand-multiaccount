@@ -205,10 +205,7 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
         <TextBlock Text="{Binding Id}" Style="{StaticResource muted}" FontSize="13"/>
         <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0" ToolTip="{Binding Details}">
          <TextBlock DockPanel.Dock="Right" Text="{Binding Plan}" Style="{StaticResource muted}" Foreground="{Binding PlanTone}" Margin="6,0,0,0" MaxWidth="78"/>
-         <StackPanel>
-         <TextBlock Text="{Binding Account}" FontWeight="SemiBold" Foreground="{Binding AccountColor}" TextTrimming="CharacterEllipsis"/>
-         <TextBlock Text="{Binding Expiry}" Style="{StaticResource muted}" FontSize="11" ToolTip="{Binding Expiry}"/>
-         </StackPanel>
+         <TextBlock Text="{Binding Account}" FontWeight="SemiBold" Foreground="{Binding AccountColor}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
         </DockPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding WindowInfo}">
          <Ellipse Height="7" Width="7" Fill="{Binding Dot}" Margin="0,1,8,0"/>
@@ -274,7 +271,12 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
      <Button DockPanel.Dock="Right" Name="AutoReload" Content="Обновить" Margin="8,0,0,0" Background="{DynamicResource Field}"/>
 
      <ComboBox Name="AutoTargets" MinHeight="38" IsTextSearchEnabled="True" TextSearch.TextPath="Label" ToolTip="Общие настройки либо конкретный чат" AutomationProperties.Name="Область настроек">
-      <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text}"/></DataTemplate></ComboBox.ItemTemplate>
+      <ComboBox.ItemTemplate><DataTemplate>
+       <DockPanel LastChildFill="True">
+        <TextBlock DockPanel.Dock="Right" Margin="12,0,2,0" VerticalAlignment="Center" Text="{Binding Badge}" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource Success}"/>
+        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text}"/>
+       </DockPanel>
+      </DataTemplate></ComboBox.ItemTemplate>
      </ComboBox>
     </DockPanel>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -536,8 +538,6 @@ $script:studioStrings = @{
     'Пустые' = 'Empty'
     'Светлая' = 'Light'
     'Тёмная' = 'Dark'
-    'Дата окончания недоступна' = 'Expiry unavailable'
-    'До ' = 'Until '
     'Выполнен вход' = 'Signed in'
     'Профиль браузера' = 'Browser profile'
     'Не настроен' = 'Not configured'
@@ -763,6 +763,7 @@ Set-StudioTheme $script:Cfg.studio_theme
 $ui.Theme.Add_Click({
     if ($script:Cfg.studio_theme -eq 'light') { Set-StudioTheme dark } else { Set-StudioTheme light }
     Update-TitleBar
+    Update-AutoTabInk
     Show-StudioRows -Rebuild
     if ($script:statsData) { Show-Stats $script:statsData }
     foreach($r in $script:autoRows){$r.StatusTone=if($r.Ready){$win.Resources['Success']}else{$win.Resources['Muted']}}
@@ -801,13 +802,6 @@ function New-StudioRow($s) {
     }
     $disabled = [bool]$s.Disabled
     $show = ($five -or $week) -and !$unusual
-    $expiry = if ($s.SignedIn -or $s.Configured) {(Studio-Text 'Дата окончания недоступна')} else {'—'}
-    if ($s.SubscriptionExpiresAt) {
-        try {
-            $date = [DateTimeOffset]::FromUnixTimeSeconds([long]$s.SubscriptionExpiresAt)
-            $expiry = (Studio-Text 'До ') + $date.LocalDateTime.ToString('dd.MM.yyyy')
-        } catch {}
-    }
     $login = if ($s.SignedIn) {(Studio-Text 'Выполнен вход')} elseif ($s.Configured) {(Studio-Text 'Профиль браузера')} else {(Studio-Text 'Не настроен')}
     $server = if ($s.Running) {(Studio-Text 'Сервер активен')} else {(Studio-Text 'Сервер выключен')}
     $account = if ($s.Email) {[string]$s.Email} elseif ($s.Configured) {$(if($script:studioEnglish){"Profile $($s.Slot)"}else{"Профиль $($s.Slot)"})} else {(Studio-Text 'Пустой профиль')}
@@ -830,12 +824,12 @@ function New-StudioRow($s) {
         'open' {$win.Resources['Healthy']} 'starting' {$win.Resources['Caution']} 'closed' { if ($s.Running) {$win.Resources['AccentText']} else {$win.Resources['Muted']} } default {$win.Resources['Muted']}
     }}
     [pscustomobject]@{
-        Source=$s; Id=$s.Slot; Account=$account; Plan=$plan; Expiry=$expiry
+        Source=$s; Id=$s.Slot; Account=$account; Plan=$plan
         Enabled=!$disabled; CanToggle=[bool]($s.Configured -and $s.ResetStamp); CanOpen=!$disabled
         ToggleTip=if ($disabled) {$(if($script:studioEnglish){"Enable profile #$($s.Slot)"}else{"Включить профиль #$($s.Slot)"})} else {$(if($script:studioEnglish){"Disable profile #$($s.Slot)"}else{"Выключить профиль #$($s.Slot)"})}
         PlanTone=if ($recent) {$win.Resources['Warning']} else {$win.Resources['Muted']}
         AccountColor=if ($s.Configured -or $s.SignedIn) {$win.Resources['Text']} else {$win.Resources['Muted']}
-        Details=("$account · $login · $plan`n$expiry`n$notice").Trim()
+        Details=("$account · $login · $plan`n$notice").Trim()
         Status=$status; Dot=$dot; WindowInfo="$status · $server"
         Ink=if ($disabled) {$win.Resources['Muted']} elseif ($s.WindowState -eq 'open') {$win.Resources['Success']} elseif ($s.Running) {$win.Resources['AccentText']} else {$win.Resources['Muted']}
         Summary=$notice; Message=if (!$show) { if ($notice) {$notice} else {'—'} } else {''}
@@ -1254,7 +1248,7 @@ function Update-StudioFeatures{
                 $ui.StatsStatus.Text=$script:statsError
             }else{
                 $ui.AutoNote.Text=(Studio-Text 'Нет подтверждения. Обновите настройки перед повторной попыткой.')
-                $script:autoData=$null;$ui.AutoForm.IsEnabled=$false
+                $script:autoData=$null;$ui.AutoForm.IsEnabled=$false;Update-AutoTabInk
             }
         }finally{
             $task.PS.Dispose();$script:featureJobs.Remove($feature)
@@ -1263,7 +1257,20 @@ function Update-StudioFeatures{
         }
     }
     if([datetime]::UtcNow -ge $script:statsNext -and !$script:featureJobs.ContainsKey('stats')){Start-StudioFeature stats refresh}
-    if($script:studioTab -eq 'auto' -and !$script:autoDirty -and !$script:featureJobs.ContainsKey('auto') -and [datetime]::UtcNow -ge $script:autoNext){Start-StudioFeature auto get}
+    if(($script:studioTab -eq 'auto' -or $script:autoNext -eq [datetime]::MinValue) -and !$script:autoDirty -and !$script:featureJobs.ContainsKey('auto') -and [datetime]::UtcNow -ge $script:autoNext){Start-StudioFeature auto get}
+}
+function Update-AutoTabInk {
+    if(!$script:autoData.Global.enabled -or [Windows.SystemParameters]::HighContrast){
+        $ui.TabAuto.SetResourceReference([Windows.Controls.Control]::ForegroundProperty,$(if($script:studioTab -eq 'auto'){'AccentText'}else{'Muted'}))
+        return
+    }
+    $ink=[Windows.Media.LinearGradientBrush]::new()
+    $ink.EndPoint=[Windows.Point]::new(1,0)
+    $tones=if($script:Cfg.studio_theme -eq 'light'){'#5533B3','#2558AB','#006857'}else{'#D7BAFF','#90D6FF','#66FFCA'}
+    for($i=0;$i -lt 3;$i++){
+        $ink.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString($tones[$i]),$i/2.0))
+    }
+    $ink.Freeze();$ui.TabAuto.Foreground=$ink
 }
 function Select-StudioTab([string]$Tab){
     $script:studioTab=$Tab
@@ -1273,6 +1280,7 @@ function Select-StudioTab([string]$Tab){
         $ui["Tab$key"].SetResourceReference([Windows.Controls.Control]::BackgroundProperty,$(if($active){'AccentSoft'}else{'Page'}))
         $ui["Tab$key"].SetResourceReference([Windows.Controls.Control]::ForegroundProperty,$(if($active){'AccentText'}else{'Muted'}))
     }
+    Update-AutoTabInk
     $ui.Quick.Visibility=if($Tab -eq 'profiles'){'Visible'}else{'Collapsed'}
     if($Tab -eq 'auto' -and (!$script:autoData -or (!$script:autoDirty -and [datetime]::UtcNow -ge $script:autoNext))){Start-StudioFeature auto get}
     if($Tab -eq 'stats' -and !$script:statsData -and !$script:featureJobs.ContainsKey('stats')){Start-StudioFeature stats get}
@@ -1329,6 +1337,7 @@ function Show-Stats($data){
         [Windows.Controls.Grid]::SetColumn($label,$col);[Windows.Controls.Grid]::SetColumnSpan($label,3)
         [void]$months.Children.Add($label)
     }
+    $ui.StatsToday.Tag=$ui.StatsToday.Text
     $max=1.0;foreach($day in $days){if($null -ne $day.tokens){$max=[Math]::Max($max,[double]$day.tokens)}}
     for($i=0;$i -lt $days.Count;$i++){
         $day=$days[$i];$tile=[Windows.Controls.Border]::new()
@@ -1351,19 +1360,36 @@ function Show-Stats($data){
             $tile.BorderBrush=$win.Resources['Caution'];$tile.BorderThickness=[Windows.Thickness]::new(0,0,0,2)
         }
         $tile.ToolTip="$($day.date) UTC · $value"
+        $tile.Tag=$tile.ToolTip
+        [Windows.Controls.ToolTipService]::SetInitialShowDelay($tile,100)
+        [Windows.Controls.ToolTipService]::SetBetweenShowDelay($tile,500)
+        [Windows.Controls.ToolTipService]::SetShowDuration($tile,30000)
         [Windows.Automation.AutomationProperties]::SetName($tile,[string]$tile.ToolTip)
         [Windows.Controls.Grid]::SetColumn($tile,[int][Math]::Floor(($i+$offset)/7.0));[Windows.Controls.Grid]::SetRow($tile,($i+$offset)%7)
         [void]$grid.Children.Add($tile)
     }
 }
+$ui.StatsHeatmap.Add_MouseMove({
+    $hint=$_.OriginalSource.Tag
+    if($hint){$ui.StatsToday.Text=$hint}
+})
+$ui.StatsHeatmap.Add_MouseLeave({$ui.StatsToday.Text=$ui.StatsToday.Tag})
 function Set-AutoData($data){
     $old=$script:autoTargetId;$priorConfirmed=$script:autoConfirmed;$script:autoData=$data;$script:autoPainting=$true
     try{
-        $targets=@([pscustomobject]@{Id='';Label='';Policy=$data.Global})
+        Update-AutoTabInk
+        $targets=@([pscustomobject]@{Id='';Label='';Badge='';Policy=$data.Global})
         $targets+=@(foreach($chat in @($data.Chats)){
             if(!$chat.id){continue}
-            [pscustomobject]@{Id=[string]$chat.id;Label='';Policy=$chat}
+            $own=$chat.source -eq 'chat'
+            $on=if($own){$chat.mode -eq 'auto'}else{[bool]$data.Global.enabled}
+            $group=if(!$on){2}elseif($own){0}else{1}
+            [pscustomobject]@{Id=[string]$chat.id;Label='';Policy=$chat;Group=$group;Badge=''}
         })
+        # Preserve recency within each group; never change server ordering.
+        $all=$targets
+        $targets=@($all[0])
+        foreach($rank in 0,1,2){$targets+=@($all|Where-Object {$_.Id -and $_.Group -eq $rank})}
         $ui.AutoTargets.ItemsSource=$targets
         $idx=0;for($i=0;$i -lt $targets.Count;$i++){if($targets[$i].Id -eq $old){$idx=$i;break}}
         $ui.AutoTargets.SelectedIndex=$idx
@@ -1412,6 +1438,7 @@ function Update-AutoLabels {
             $label=if($chat.title){[string]$chat.title}else{[string]$chat.id}
             $label+=' · '+$(if($chat.source -eq 'chat'){(Studio-Text 'свои')}else{(Studio-Text 'общие')})
             $target.Label = $label
+            $target.Badge=if($target.Group -lt 2){if($script:studioEnglish){'● Auto'}else{'● Авто'}}else{''}
         }
     }
     foreach ($row in $script:autoRows) {

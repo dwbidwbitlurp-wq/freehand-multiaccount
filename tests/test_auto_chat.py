@@ -584,13 +584,23 @@ def run(home):
         with patch.object(ac,'identity',return_value=('0'*64,'')):
             assert not ac.pickable(ac.profile(2),ac.load(active)['order'][1])
             rejected(lambda:update(order=[{'n':2,'key':'a'*64}]))
+        toggle_chat=make(0x2fc)
+        cache(1,80);cache(2,80)
+        pair=[{'n':n,'key':ac.identity(n)[0]} for n in (2,1)]
+        with ac.edit(toggle_chat) as routing:
+            ac.apply_policy(routing,dict(enabled=True,interval=0,priority='manual',order=pair),2,'chat')
+            assert routing['current']==2
         marker_off=ac.slot_home(2)/'.fh-disabled';marker_off.touch()
         try:
             row=next(r for r in get()['rows'] if r['n']==2)
             assert row['selected'] and row['blocked'] and not row['available']
             assert ac.profile(2)['blocked']
+            assert ac.step(toggle_chat)['current']==1
             assert update(priority='auto')['order'][1]['key']==order[1]['key']
         finally: marker_off.unlink()
+        cache(2,80)
+        assert ac.pickable(ac.profile(2),pair[0]) and ac.step(toggle_chat)['current']==1
+        print('PASS disabled active slot skipped, restored slot eligible without interrupting selected profile')
         # Same shared directory may be opened with an incompatible slot-local
         # provider. Its configured inherited/local preference is not active.
         unsupported=dict(cfg,gateway='https://example.invalid')
