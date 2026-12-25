@@ -33,13 +33,15 @@ def catalog(cfg, chat=None, *, source=False):
     try:
         account = None
         if auto_chat.supported(cfg):
-            st = auto_chat.load(chat) if chat and shared(chat) else {}
+            st = auto_chat.load(chat,eligible=True) if chat and shared(chat) else {}
             account = slot()
             if st.get("mode") == "auto":
                 account = st.get("current")
                 if not account:
                     raise ValueError("Очередь исчерпана.")
             with auto_chat.profile_lease(account):
+                if not auto_chat.enabled_slot(account):
+                    raise ValueError("Профиль отключён.")
                 if st.get("mode") == "auto":
                     expected = next(r["key"] for r in st["order"] if r["n"] == account)
                     if auto_chat.identity(account)[0] != expected:
@@ -86,6 +88,15 @@ def picker(c, data):
     }
 
 
+def parked(cfg,chat):
+    # Desk and worker may share a transcript but not a provider. Defer only
+    # for the exact native account type actually controlled by Shared Auto.
+    import auto_chat
+    if not chat or not shared(chat) or not auto_chat.supported(cfg): return False
+    st=auto_chat.load(chat,eligible=True)
+    return st.get('mode')=='auto' and (auto_chat.waiting(st) or auto_chat._paused(st))
+
+
 def select(cfg, model, effort, chat=None):
     from freehand import session
 
@@ -93,8 +104,12 @@ def select(cfg, model, effort, chat=None):
         if (
             cfg.get("gateway")
             or cfg.get("accounts")
-            or not model
-            or model not in catalog(cfg, chat)
+            or not isinstance(model,str)
+            or not model.strip() or len(model)>512 or not model.isprintable()
+            # No account is available to list its models. Keep this exact
+            # choice; the provider validates it on the first real pending
+            # request after an official recovery. Never substitute a model.
+            or (not parked(cfg,chat) and model not in catalog(cfg, chat))
         ):
             raise ValueError(
                 "Для этого подключения модель не найдена. Подмена модели отключена."

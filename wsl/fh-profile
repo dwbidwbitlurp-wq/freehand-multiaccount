@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Local operational switch; does not read credentials, change billing, or stop work."""
+import contextlib
+import fcntl
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+MARK = ".fh-disabled"
+EMPTY = "0-0-0-0"
+
+
+def slot_number(value):
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", str(value)) or int(value) > 500:
+        raise ValueError("invalid_slot")
+    return int(value)
+
+
+def open_slot(n):
+    root = Path.home() / f".freehand-{slot_number(n)}"
+    try:
+        return os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+
+
+def exists(fd, name):
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def is_enabled(n):
+    try:
+        fd = open_slot(n)
+        if fd is None:
+            return True
+        try:
+            return exists(fd, MARK) is None
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+
+
+def snapshot(n, fd):
+    if fd is None:
+        stamp, enabled = EMPTY, True
+    else:
+        auth = exists(fd, "auth.json")  # metadata only, same identity used by fh-reset
+        stamp = f"{os.fstat(fd).st_ino}-0-" + (f"{auth.st_ino}-{auth.st_mtime_ns}" if auth else "0-0")
+        enabled = exists(fd, MARK) is None
+    return dict(slot=n, enabled=enabled, disabled=not enabled, reset_stamp=stamp)
+
+
+def control(action, n, expected=None):
+    n = slot_number(n)
+    with contextlib.ExitStack() as held:
+        if action != "status":
+            if action not in ("enable", "disable") or not re.fullmatch(r"\d+-\d+-\d+-\d+", expected or ""):
+                raise ValueError("invalid_request")
+            cfg = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "freehand-multi"
+            cfg.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Running tasks keep the reset lock shared. Never request exclusive access to
+            # a running server; serialize toggles separately and exclude a concurrent reset.
+            for name, mode in ((f"slot-{n}.lock", fcntl.LOCK_SH), (f"profile-control-{n}.lock", fcntl.LOCK_EX)):
+                f = os.open(cfg / name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                held.callback(os.close, f)
+                if not stat.S_ISREG(os.fstat(f).st_mode):
+                    raise ValueError("invalid_lock")
+                fcntl.flock(f, mode | fcntl.LOCK_NB)
+        fd = open_slot(n)
+        if fd is not None:
+            held.callback(os.close, fd)
+        before = snapshot(n, fd)
+        if action == "status":
+            return before
+        if expected != before["reset_stamp"]:
+            raise ValueError("stale_profile")
+        if (action == "enable") == before["enabled"]:
+            return before
+        if fd is None:
+            (Path.home() / f".freehand-{n}").mkdir(mode=0o700)
+            fd = open_slot(n)
+            if fd is None:
+                raise ValueError("stale_profile")
+            held.callback(os.close, fd)
+        if action == "enable":
+            # unlink never follows a symlink (including a dangling one).
+            os.unlink(MARK, dir_fd=fd)
+        else:
+            marker = os.open(MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            os.close(marker)
+        return snapshot(n, fd)
+
+
+def install_runtime_guard(n):
+    """Protect subsequent *native* requests without cancelling an in-flight request."""
+    from freehand import __version__
+    if __version__ != "0.1.5":
+        return
+    from freehand.runtime.agent import Agent, ModelError
+    original = Agent.credentials
+    if getattr(original, "_fh_profile_guard", False):
+        return
+
+    def guarded(self, *args, **kw):
+        if not is_enabled(n):
+            raise ModelError(0, "Профиль отключён в Freehand Studio. Включите его перед новым запросом.")
+        return original(self, *args, **kw)
+    guarded._fh_profile_guard = True
+    Agent.credentials = guarded
+
+
+def main(argv):
+    try:
+        action, value, *args = argv
+        n = slot_number(value)
+        if action == "check" and not args:
+            if is_enabled(n):
+                return 0
+            print(f"Профиль #{n} отключён или недоступен.", file=sys.stderr)
+            return 77
+        if not ((action == "status" and not args) or (action in ("enable", "disable") and len(args) == 1)):
+            raise ValueError("invalid_request")
+        result = control(action, n, args[0] if args else None)
+    except (OSError, ValueError) as exc:
+        reason = "busy" if isinstance(exc, BlockingIOError) else "profile_unavailable"
+        if isinstance(exc, ValueError) and str(exc) in ("stale_profile", "invalid_slot", "invalid_request"):
+            reason = str(exc)
+        print(json.dumps({"error": reason, "enabled": False, "disabled": True}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

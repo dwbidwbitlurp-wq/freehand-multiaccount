@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""Private, persistent snapshots from the documented Codex account/usage/read RPC.
+
+Only an explicit refresh contacts already linked, same-identity Codex sessions.
+The calendar uses provider-supplied dates verbatim (display boundary: UTC).
+Neither failed nor missing counters are measured as zero.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import select
+import signal
+import sqlite3
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+REFRESH_S = 300
+FRESH_S = 900
+RPC_TIMEOUT_S = 15
+BATCH_S = 40
+MAX_BATCH = 20
+MAX_WORKERS = 2
+MAX_I64 = (1 << 63) - 1
+SLOT_RE = re.compile(r"\.freehand-([1-9][0-9]{0,2})\Z")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    email_hash TEXT NOT NULL,
+    stable INTEGER NOT NULL,
+    first_seen REAL NOT NULL,
+    last_attempt REAL,
+    last_scan REAL,
+    last_seen REAL,
+    lifetime_tokens INTEGER,
+    lifetime_seen REAL,
+    days_seen REAL,
+    streak_days INTEGER,
+    streak_seen REAL,
+    state TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS days (
+    account TEXT REFERENCES accounts(id) ON UPDATE CASCADE,
+    date TEXT NOT NULL,
+    tokens INTEGER NOT NULL,
+    seen REAL,
+    PRIMARY KEY(account, date)
+);
+CREATE INDEX IF NOT EXISTS accounts_email ON accounts(email_hash);
+CREATE INDEX IF NOT EXISTS days_date ON days(date);
+"""
+
+
+def utc_date():
+    return dt.datetime.now(dt.timezone.utc).date()
+
+
+def digest(kind, *parts):
+    return hashlib.sha256(json.dumps([kind, *parts], separators=(",", ":")).encode()).hexdigest()
+
+
+def text(value):
+    return value.strip() if isinstance(value, str) and len(value) <= 4096 else ""
+
+
+def config_home():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "freehand-multi"
+
+
+def stats_home():
+    # Deliberately outside removable profiles and their caches.
+    return Path.home() / ".local/share/fh-usage-stats"
+
+
+def safe_file(path):
+    try:
+        st = path.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and path.resolve() == path
+    except (OSError, RuntimeError):
+        return False
+
+
+def valid_folder(path):
+    try:
+        return path.is_dir() and path.resolve() == path
+    except (OSError, RuntimeError):
+        return False
+
+
+def identity(folder):
+    """Read only the active Freehand identity; no credential is copied or logged."""
+    p = folder / "auth.json"
+    if not valid_folder(folder) or not safe_file(p):
+        return None
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 1_000_000:
+                return None
+            # Bound malformed local files; real auth files are small.
+            data = json.loads(f.read(1_000_001))
+        active = data.get("active")
+        acct = data.get("accounts", {}).get(active, {})
+        if not isinstance(acct, dict) or not acct.get("refresh_token"):
+            return None
+        subject, issuer = text(acct.get("subject")), text(acct.get("issuer")).rstrip("/")
+        email = text(acct.get("email")).casefold()
+        if not (subject or email):
+            return None
+        email_hash = digest("email", email) if email else ""
+        key = digest("subject", issuer, subject) if subject else email_hash
+        return {"key": key, "stable": bool(subject), "email": email, "email_hash": email_hash}
+    except (ValueError, OSError, TypeError, AttributeError):
+        return None
+
+
+def slots():
+    # Include existing accounts even above the configured count, and disabled ones.
+    result = []
+    for folder in Path.home().glob(".freehand-*"):
+        match = SLOT_RE.fullmatch(folder.name)
+        if match and int(match[1]) <= 500:
+            who = identity(folder)
+            if who:
+                result.append((int(match[1]), folder, who))
+    return sorted(result, key=lambda entry: entry[0])
+
+
+def connect():
+    root = stats_home()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not valid_folder(root) or root.stat().st_uid != os.getuid():
+        raise OSError("Unsafe statistics directory")
+    root.chmod(0o700)
+    p = root / "usage.sqlite3"
+    for file in (p, p.with_name(p.name + "-journal"), p.with_name(p.name + "-wal"), p.with_name(p.name + "-shm")):
+        if file.is_symlink() or (file.exists() and not safe_file(file)):
+            raise OSError("Unsafe statistics file")
+    db = sqlite3.connect(p, timeout=3)
+    try:
+        db.row_factory = sqlite3.Row
+        p.chmod(0o600)
+        db.execute("PRAGMA foreign_keys=ON")
+        db.executescript(SCHEMA)
+        # An older local history is retained. Its mutable buckets have no
+        # observation timestamp, so they stay cached until re-observed.
+        columns = {"accounts": {"last_scan": "REAL", "streak_days": "INTEGER", "streak_seen": "REAL"},
+                   "days": {"seen": "REAL"}}
+        if any(set(fields) - {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+               for table, fields in columns.items()):
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                for table, fields in columns.items():
+                    existing = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                    for name, kind in fields.items():
+                        if name not in existing:
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def register(db, found, now):
+    """Register stable identities; coalesce old email-only identities where unambiguous."""
+    # Stable subjects first to coalesce duplicates, irrespective of slot number.
+    found = sorted(found, key=lambda item: (not item[2]["stable"], item[0]))
+    groups = {}
+    by_email = {}
+    for _, _, who in found:
+        if who["stable"] and who["email_hash"]:
+            by_email.setdefault(who["email_hash"], set()).add(who["key"])
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for n, folder, who in found:
+            key, ehash = who["key"], who["email_hash"]
+            row = db.execute("SELECT id FROM accounts WHERE id=?", (key,)).fetchone()
+            if row is None and ehash:
+                matches = db.execute(
+                    "SELECT id,stable FROM accounts WHERE email_hash=?", (ehash,)
+                ).fetchall()
+                # An email-only record can be upgraded once a stable subject becomes
+                # available, but never merge two *different* known subjects.
+                if (len(matches) == 1 and who["stable"] and not matches[0]["stable"]
+                        and len(by_email.get(ehash, ())) == 1):
+                    old = matches[0]["id"]
+                    db.execute("UPDATE accounts SET id=?, stable=1 WHERE id=?", (key, old))
+                    if old in groups:
+                        groups[key] = groups.pop(old)
+                elif len(matches) == 1 and not who["stable"]:
+                    key = matches[0]["id"]
+                elif len(matches) > 1 and not who["stable"]:
+                    # account/read has only an email, so ambiguous historical
+                    # subjects cannot safely be reconciled to an email-only slot.
+                    continue
+            db.execute(
+                "INSERT OR IGNORE INTO accounts(id,email_hash,stable,first_seen) VALUES(?,?,?,?)",
+                (key, ehash, int(who["stable"]), now),
+            )
+            if who["stable"] and ehash:
+                db.execute("UPDATE accounts SET email_hash=? WHERE id=? AND email_hash<>?",
+                           (ehash, key, ehash))
+            groups.setdefault(key, []).append((n, folder, who))
+    return groups
+
+
+def existing_groups(db, found):
+    """Cached view while another process owns the stats writer lock."""
+    groups = {}
+    for n, folder, who in found:
+        key = who["key"]
+        row = db.execute("SELECT id FROM accounts WHERE id=?", (key,)).fetchone()
+        if row is None and not who["stable"] and who["email_hash"]:
+            matches = db.execute("SELECT id FROM accounts WHERE email_hash=?", (who["email_hash"],)).fetchall()
+            row = matches[0] if len(matches) == 1 else None
+        if row:
+            groups.setdefault(row["id"], []).append((n, folder, who))
+    return groups
+
+
+@contextlib.contextmanager
+def lock(path, shared=False):
+    """Nonblocking same-file locks, consistent with the slot/reset/link helpers."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError("Unsafe lock file")
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+class RPCError(Exception):
+    def __init__(self, state):
+        self.state = state
+
+
+def response_result(msg):
+    if isinstance(msg.get("result"), dict) and not msg.get("error"):
+        return msg["result"]
+    error = msg.get("error") or {}
+    data = error.get("data") if isinstance(error, dict) else {}
+    data = data if isinstance(data, dict) else {}
+    code = error.get("code") if isinstance(error, dict) else None
+    codes = {str(value).lower() for value in (code, data.get("code"), data.get("statusCode"), data.get("errorCode"))}
+    if "-32601" in codes:
+        raise RPCError("unsupported")
+    if codes & {"429", "rate_limit_exceeded", "too_many_requests"}:
+        raise RPCError("throttled")
+    if codes & {"401", "unauthorized", "not_logged_in"}:
+        raise RPCError("signed_out")
+    if codes & {"403", "forbidden", "access_denied", "account_banned", "account_suspended",
+                "account_deactivated", "account_disabled", "subscription_expired"}:
+        raise RPCError("denied")
+    raise RPCError("error")
+
+
+def confirm_account(result, expected_email):
+    account = result.get("account")
+    if not isinstance(account, dict) or account.get("type") != "chatgpt":
+        raise RPCError("signed_out")
+    actual = text(account.get("email")).casefold()
+    # The documented RPC only exposes email, not a stable account ID. Do not
+    # fetch or attribute data if it cannot prove the linked email matches.
+    if not expected_email or actual != expected_email:
+        raise RPCError("mismatch")
+
+
+def query_codex(folder, expected_email, deadline):
+    binary = Path.home() / ".local/bin/codex"
+    codex_dir = folder / "codex"
+    if not valid_folder(codex_dir) or not safe_file(codex_dir / "auth.json"):
+        raise RPCError("unlinked")
+    if not os.access(binary, os.X_OK):
+        raise RPCError("missing")
+    remaining = min(RPC_TIMEOUT_S, deadline - time.monotonic())
+    if remaining <= 0:
+        raise RPCError("busy")
+    env = os.environ.copy()
+    env["CODEX_HOME"] = str(codex_dir)
+    # Avoid accidentally selecting an inherited key/provider in the Studio host.
+    for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"):
+        env.pop(name, None)
+    proc = None
+    stop_at = time.monotonic() + remaining
+    buffer = bytearray()
+    try:
+        proc = subprocess.Popen(
+            [str(binary), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=env, start_new_session=True,
+        )
+        def send(msg):
+            proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+
+        def receive(want):
+            # A partial JSON line (or a child retaining the pipe) must not pin
+            # the worker past the per-slot deadline. No timer threads linger.
+            while True:
+                left = stop_at - time.monotonic()
+                if left <= 0:
+                    raise RPCError("error")
+                end = buffer.find(b"\n")
+                if end < 0:
+                    if len(buffer) > 2_000_000:
+                        raise RPCError("error")
+                    ready, _, _ = select.select([proc.stdout], [], [], left)
+                    if not ready:
+                        raise RPCError("error")
+                    chunk = os.read(proc.stdout.fileno(), 64_000)
+                    if not chunk:
+                        raise RPCError("error")
+                    buffer.extend(chunk)
+                    continue
+                if end > 2_000_000:
+                    raise RPCError("error")
+                line = bytes(buffer[:end])
+                del buffer[:end + 1]
+                try:
+                    msg = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if isinstance(msg, dict) and type(msg.get("id")) is int and msg["id"] == want:
+                    return response_result(msg)
+
+        def rpc(id_, method, params=None):
+            request = {"id": id_, "method": method}
+            if params is not None:
+                request["params"] = params
+            send(request)
+            return receive(id_)
+
+        rpc(0, "initialize", {"clientInfo": {"name": "freehand-multiaccount",
+            "title": "Freehand Multi-Account", "version": "1.0.0"}})
+        send({"method": "initialized"})
+        confirm_account(rpc(1, "account/read", {"refreshToken": False}), expected_email)
+        result = rpc(2, "account/usage/read")
+        # Verify that the authenticated account did not change during the request.
+        confirm_account(rpc(3, "account/read", {"refreshToken": False}), expected_email)
+        return result
+    except (OSError, ValueError, UnicodeError):
+        raise RPCError("error") from None
+    finally:
+        if proc:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+            for stream in (proc.stdin, proc.stdout):
+                if stream:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+
+
+def counter(value):
+    return value if type(value) is int and 0 <= value <= MAX_I64 else None
+
+
+def parse_snapshot(data, today):
+    summary = data.get("summary")
+    lifetime = counter(summary.get("lifetimeTokens")) if isinstance(summary, dict) else None
+    streak = counter(summary.get("currentStreakDays")) if isinstance(summary, dict) else None
+    if streak is not None and streak > today.toordinal():
+        streak = None
+    daily = data.get("dailyUsageBuckets")
+    buckets = None
+    if isinstance(daily, list) and len(daily) <= 15000:
+        parsed = {}
+        try:
+            for x in daily:
+                date = x["startDate"]
+                if not isinstance(date, str) or len(date) != 10:
+                    raise ValueError
+                d = dt.date.fromisoformat(date)
+                tokens = counter(x["tokens"])
+                if d.isoformat() != date or d > today + dt.timedelta(days=1) or tokens is None:
+                    raise ValueError
+                if date in parsed and parsed[date] != tokens:
+                    raise ValueError
+                parsed[date] = tokens
+            buckets = parsed
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+    return lifetime, buckets, streak
+
+
+def refresh_one(entries, deadline):
+    last = "unlinked"
+    # A duplicate linked slot is a fallback only if local link or login fails.
+    # A provider restriction/throttle must never be retried through a second slot.
+    for n, folder, who in entries:
+        if time.monotonic() >= deadline:
+            return "busy", None
+        try:
+            with lock(config_home() / f"slot-{n}.lock", shared=True):
+                if identity(folder) != who:
+                    raise RPCError("mismatch")
+                if not valid_folder(folder / "codex") or not safe_file(folder / "codex/auth.json"):
+                    raise RPCError("unlinked")
+                with lock(folder / ".limits-link.lock"):
+                    data = query_codex(folder, who["email"], deadline)
+                    if identity(folder) != who:
+                        raise RPCError("mismatch")
+                    return "ok", data
+        except RPCError as exc:
+            last = exc.state
+            if last not in {"unlinked", "missing", "signed_out", "mismatch"}:
+                break
+        except BlockingIOError:
+            last = "busy"
+        except OSError:
+            last = "error"
+            break
+    return last, None
+
+
+def persist(db, key, state, data, now, today):
+    lifetime, buckets, streak = parse_snapshot(data, today) if data is not None else (None, None, None)
+    if state == "ok":
+        state = "ok" if lifetime is not None and buckets is not None and today.isoformat() in buckets else (
+            "partial" if lifetime is not None or buckets is not None or streak is not None else "unavailable")
+    with db:
+        db.execute("UPDATE accounts SET last_attempt=?, last_scan=?, state=? WHERE id=?", (now, now, state, key))
+        if lifetime is not None:
+            db.execute("UPDATE accounts SET lifetime_tokens=?, lifetime_seen=? WHERE id=?", (lifetime, now, key))
+        if buckets is not None:
+            # Daily buckets are snapshots, not increments. Upsert corrections
+            # (including decreases) but never erase dates omitted by the service.
+            db.executemany(
+                "INSERT INTO days(account,date,tokens,seen) VALUES(?,?,?,?) "
+                "ON CONFLICT(account,date) DO UPDATE SET tokens=excluded.tokens,seen=excluded.seen",
+                ((key, day, tokens, now) for day, tokens in buckets.items()),
+            )
+            db.execute("UPDATE accounts SET days_seen=? WHERE id=?", (now, key))
+        if streak is not None:
+            db.execute("UPDATE accounts SET streak_days=?, streak_seen=? WHERE id=?", (streak, now, key))
+        if lifetime is not None or buckets is not None or streak is not None:
+            db.execute("UPDATE accounts SET last_seen=? WHERE id=?", (now, key))
+
+
+def refresh(db, groups, today):
+    conf = config_home()
+    conf.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not valid_folder(conf) or conf.stat().st_uid != os.getuid():
+        raise OSError("Unsafe refresh directory")
+    try:
+        # Share the menu refresh/reset lock. Overlap joins the already cached view
+        # instead of creating another provider batch or a lock queue.
+        with lock(conf / "refresh.lock"):
+            now = time.time()
+            rows = {r["id"]: r for r in db.execute("SELECT * FROM accounts")}
+            due = []
+            for key, entries in groups.items():
+                row = rows[key]
+                delay = 3600 if row["state"] == "unsupported" else REFRESH_S
+                linked = any(valid_folder(folder / "codex") and safe_file(folder / "codex/auth.json")
+                             for _, folder, _ in entries)
+                if not linked:
+                    if row["state"] != "unlinked":
+                        persist(db, key, "unlinked", None, now, today)
+                    continue
+                # Separate a scheduler scan from a provider attempt. A busy
+                # local slot gets a short backoff/fair queue position, without
+                # replacing a real provider cooldown or its cached snapshot.
+                attempted, scanned = row["last_attempt"], row["last_scan"]
+                scan_ready = (scanned is None or scanned <= (attempted or 0)
+                              or now - scanned >= REFRESH_S)
+                if scan_ready and (row["state"] == "unlinked" or attempted is None or now - attempted >= delay):
+                    # If two distinct known subjects have the same email, we cannot
+                    # verify which the documented account/read/usage refers to.
+                    known = db.execute(
+                        "SELECT COUNT(*) FROM accounts WHERE email_hash=? AND stable=1",
+                        (row["email_hash"],),
+                    ).fetchone()[0] if row["email_hash"] else 0
+                    if known > 1:
+                        persist(db, key, "mismatch", None, now, today)
+                        continue
+                    due.append((key, entries, scanned or attempted or 0))
+            due.sort(key=lambda item: item[2])
+            deadline = time.monotonic() + BATCH_S
+            with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+                pending = {pool.submit(refresh_one, entries, deadline): key for key, entries, _ in due[:MAX_BATCH]}
+                for future in concurrent.futures.as_completed(pending):
+                    state, data = future.result()
+                    if state != "busy":
+                        persist(db, pending[future], state, data, time.time(), today)
+                    else:
+                        with db:
+                            db.execute("UPDATE accounts SET last_scan=? WHERE id=?", (time.time(), pending[future]))
+            return False
+    except BlockingIOError:
+        return True
+
+
+def observed_latest(seen, row, now):
+    return seen is not None and seen == row["last_attempt"] and 0 <= now - seen < FRESH_S
+
+
+def utc_start(date):
+    return (date - dt.date(1970, 1, 1)).days * 86400
+
+
+def finalized_day(seen, date):
+    # A bucket observed before its own UTC date ended remains a saved
+    # in-progress value, even if that date is now in the past.
+    return seen is not None and seen >= utc_start(date) + 86400
+
+
+def usage_streak(db, rows, groups, today, now, latest):
+    """Consecutive recorded positive days, including history outside the UI year.
+
+    Missing days are unknown, not zero. A fresh single-account server streak
+    may fill gaps, but streaks across separate identities cannot be added.
+    """
+    n = len(rows)
+    streak = int((latest["tokens"] or 0) > 0)
+    partial = latest["partial"]
+    expected = today - dt.timedelta(days=1)
+    # MAX is sufficient to prove a positive day and avoids an overflowing SQL SUM.
+    history = db.execute("SELECT date,MAX(tokens) AS peak,COUNT(*) AS count,"
+                         "COUNT(seen) AS observed,MIN(seen) AS oldest_seen,"
+                         "MAX(CASE WHEN tokens>0 THEN seen END) AS positive_seen FROM days "
+                         "WHERE date<? GROUP BY date ORDER BY date DESC", (today.isoformat(),))
+    for row in history:
+        if row["date"] != expected.isoformat():
+            partial = True
+            break
+        if row["peak"] == 0:
+            partial = (partial or row["count"] < n or row["observed"] < n
+                       or not finalized_day(row["oldest_seen"], expected))
+            break
+        streak += 1
+        partial = partial or not finalized_day(row["positive_seen"], expected)
+        if expected == dt.date.min:
+            break
+        expected -= dt.timedelta(days=1)
+    else:
+        partial = True  # history ended; cannot prove the preceding day was zero
+    local = streak if streak or not partial else None
+    source = "calendar" if local is not None else None
+    if n == 1:
+        row = rows[0]
+        server_streak = row["streak_days"]
+        if (row["id"] in groups and server_streak is not None
+                and observed_latest(row["streak_seen"], row, now)
+                and dt.datetime.fromtimestamp(row["streak_seen"], dt.timezone.utc).date() == today):
+            # Do not overwrite known contradictory local history. The nearest
+            # complete zero in the past bounds how long the run can possibly be.
+            # Today's zero does not end yesterday's streak before midnight.
+            upper = today.toordinal()
+            for zero in db.execute("SELECT date,seen FROM days WHERE account=? AND date<? AND tokens=0 "
+                                   "ORDER BY date DESC", (row["id"], today.isoformat())):
+                date = dt.date.fromisoformat(zero["date"])
+                if finalized_day(zero["seen"], date):
+                    upper = (today - date).days
+                    break
+            if (local is not None and server_streak < local) or server_streak > upper:
+                partial = True
+            elif partial:
+                return server_streak, "provider", False
+            elif server_streak != local:
+                partial = True
+    return local, source, partial
+
+
+def aggregate(db, groups, today, now, refreshing=False):
+    rows = list(db.execute("SELECT * FROM accounts"))
+    n = len(rows)
+    accounts = {r["id"]: r for r in rows}
+    known_lifetime = [r["lifetime_tokens"] for r in rows if r["lifetime_tokens"] is not None]
+    last_seen = max((r["last_seen"] for r in rows if r["last_seen"] is not None), default=None)
+    dates = [(today - dt.timedelta(days=d)).isoformat() for d in range(364, -1, -1)]
+    totals = {}
+    cached = {}
+    live_today = set()
+    for row in db.execute("SELECT account,date,tokens,seen FROM days WHERE date BETWEEN ? AND ?", (dates[0], dates[-1])):
+        total, count = totals.get(row["date"], (0, 0))
+        totals[row["date"]] = (total + row["tokens"], count + 1)
+        if row["date"] == dates[-1]:
+            current = (row["account"] in groups and observed_latest(row["seen"], accounts[row["account"]], now)
+                       and row["seen"] >= utc_start(today))
+            if current:
+                live_today.add(row["account"])
+        else:
+            current = finalized_day(row["seen"], dt.date.fromisoformat(row["date"]))
+        if not current:
+            cached[row["date"]] = cached.get(row["date"], 0) + 1
+    fresh = sum(r["id"] in live_today and observed_latest(r["lifetime_seen"], r, now) for r in rows)
+    days = [
+        dict(date=date, tokens=totals[date][0] if date in totals else None,
+             known_accounts=totals.get(date, (0, 0))[1],
+             partial=(date not in totals or totals[date][1] < n))
+        for date in dates
+    ]
+    for day in days:
+        count = cached.get(day["date"], 0)
+        if count:
+            day["partial"] = True
+            day["cached_accounts"] = count
+    streak, streak_source, streak_partial = usage_streak(db, rows, groups, today, now, days[-1])
+    states = {}
+    for row in rows:
+        state = row["state"] if row["id"] in groups else "archived"
+        states[state] = states.get(state, 0) + 1
+    return {
+        "schema": 1, "source": "codex_account_usage", "timezone": "UTC",
+        "accounts": n, "current_accounts": len(groups), "accounts_with_usage": len(known_lifetime),
+        "fresh_accounts": fresh, "lifetime_tokens": sum(known_lifetime) if known_lifetime else None,
+        "partial": (not n or len(known_lifetime) < n or fresh < n),
+        "stale": fresh < n, "streak": streak, "streak_source": streak_source,
+        "streak_partial": streak_partial, "last_seen": last_seen,
+        "days": days, "states": states, "refreshing": refreshing,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Read the local statistics snapshot (default)")
+    parser.add_argument("--refresh", action="store_true", help="Bounded refresh of already linked accounts")
+    # Retained for the caller's usual slot-count option. Profiles above it are
+    # deliberately kept, so lowering the count never drops a lifetime total.
+    parser.add_argument("--count", type=int, metavar="N")
+    args = parser.parse_args(argv)
+    if args.count is not None and not 1 <= args.count <= 500:
+        parser.error("--count must be 1..500")
+    os.umask(0o077)
+    try:
+        with contextlib.closing(connect()) as db:
+            found = slots()
+            today = utc_date()
+            # A local writer lease also prevents alias migration racing with a
+            # provider batch using the former account key. Cached views don't
+            # wait on network requests held by another process.
+            try:
+                with lock(stats_home() / "writer.lock"):
+                    groups = register(db, found, time.time())
+                    refreshing = refresh(db, groups, today) if args.refresh else False
+                    result = aggregate(db, groups, today, time.time(), refreshing)
+            except BlockingIOError:
+                # A single SQLite read snapshot keeps groups, identities, and
+                # per-account counters consistent while the writer refreshes.
+                with db:
+                    db.execute("BEGIN")
+                    result = aggregate(db, existing_groups(db, found), today, time.time(), True)
+            print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, sqlite3.Error):
+        # No raw authentication/DB path/error details, nor a fabricated zero.
+        print(json.dumps({"schema": 1, "source": "codex_account_usage", "timezone": "UTC",
+                          "error": "statistics_unavailable"}))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

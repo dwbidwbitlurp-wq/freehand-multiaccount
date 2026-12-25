@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+root="$HOME/.local/share/fh-agents"
+python="$(dirname "$(readlink -f "$HOME/.local/bin/freehand")")/python"
+exec "$python" -I "$root/auto_settings.py" "$@"

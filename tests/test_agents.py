@@ -19,6 +19,10 @@ if __name__ == "__main__" and len(sys.argv) == 1:
         h = Path(tmp)
         bin = h / ".local/bin"
         bin.mkdir(parents=True)
+        # Freehand executes tools with bash -lc. A fresh temporary HOME does not
+        # have the user's normal login profile, and /etc/profile may reset PATH.
+        # Restore only the fixture's installed helper directory for that shell.
+        (h / ".profile").write_text('export PATH="$HOME/.local/bin:$PATH"\n')
         pkg = h / ".local/share/fh-agents"
         exe = (Path.home() / ".local/bin/freehand").resolve(strict=True)
         (bin / "freehand").symlink_to(exe)

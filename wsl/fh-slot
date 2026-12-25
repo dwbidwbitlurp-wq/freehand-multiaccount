@@ -30,7 +30,14 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/freehand-multi"
 mkdir -p "$config"
 exec 8>>"$config/slot-$SLOT.lock"
 flock -sn 8 || { echo "Profile #$SLOT is being cleared." >&2; exit 75; }
+# Only explicit account management may open its sign-in browser while disabled.
+unset FH_MANAGEMENT_BROWSER
+case "$ACTION" in
+    login|limits) export FH_MANAGEMENT_BROWSER=1 ;;
+    *) "$HOME/.local/bin/fh-profile" check "$SLOT" || exit $? ;;
+esac
 FH_DIR="$HOME/.freehand-$SLOT"
+if [ -L "$FH_DIR" ]; then echo "Invalid profile directory." >&2; exit 77; fi
 CX_DIR="$FH_DIR/codex"
 mkdir -p "$FH_DIR"
 chmod 700 "$FH_DIR"
@@ -59,7 +66,6 @@ if [ -f "$EXT/.fh-menu-mode" ] && { [ "$ACTION" = web ] || [ "$ACTION" = cli ]; 
             if [ ! -e "$skill" ] && [ ! -L "$skill" ] && [ ! -L "$FH_DIR/skills" ] && [ ! -L "$FH_DIR/skills/agent" ]; then
                 (umask 077; mkdir -p "${skill%/*}" && ln -sT "$EXT/SKILL.md" "$skill") 2>/dev/null || :
             fi
-            if [ "$ACTION" = cli ]; then exec "$py" "$EXT/freehand-web.py" "$@"; fi
             ;;
     esac
 fi
@@ -72,6 +78,7 @@ case "$ACTION" in
         exec "$HOME/.local/bin/freehand" web "$@"
         ;;
     cli)
+        if [ -x "$py" ]; then exec "$py" "$HOME/.local/bin/fh-freehand-web" --fh-cli "$@"; fi
         exec "$HOME/.local/bin/freehand" "$@"
         ;;
     login)

@@ -183,6 +183,7 @@ with (
             ),
         )
         trace = []
+        quota_code = "usage_limit_reached"
 
         class QuotaSocket(MockSocket):
             def send_json(self, body):
@@ -208,7 +209,7 @@ with (
                                 "type": "error",
                                 "sequence_number": 3,
                                 "error": {
-                                    "code": "subscription_sharing_usage_limit_exceeded",
+                                    "code": quota_code,
                                     "type": "invalid_request_error",
                                     "param": None,
                                     "message": "synthetic quota",
@@ -318,8 +319,45 @@ with (
             and ac.load(c.dir)["spent"] == [7]
         )
         print(
-            "PASS: WebSocket plan rejection on #7 continued via #2, rendered and saved once in original #4 chat without opening Chrome."
+            "PASS: WebSocket quota exhaustion on #7 continued via #2, rendered and saved once in original #4 chat without opening Chrome."
         )
+
+        # A policy denial is not interchangeable with exhausted quota. Use a
+        # fresh chat, the same authorized-looking synthetic queue and a distinct
+        # service error: it must not dispatch a second request to another slot.
+        c.closed = True
+        c = hub.create(work)
+        a = c.agent
+        a.steerable = True
+        events.clear()
+        c.listeners.append(events.append)
+        trace.clear()
+        quota_code = "subscription_sharing_usage_limit_exceeded"
+        ac.atomic(
+            ac.path(c.dir),
+            dict(
+                mode="auto",
+                current=7,
+                order=[dict(n=i, key=ac.identity(i)[0], unknown=True) for i in [7, 2]],
+                version="policy-denial",
+                spent=[],
+                warm=None,
+            ),
+        )
+        with (
+            patch.object(providers._wsclient(), "WebSocket", QuotaSocket),
+            patch("subprocess.Popen", side_effect=no_browser),
+            patch("webbrowser.open", side_effect=AssertionError("unexpected browser launch")) as launch,
+        ):
+            assert c.send("TEST_POLICY_DENIED") == "started"
+            c.worker.join(12)
+            assert not c.worker.is_alive() and not c.busy
+            launch.assert_not_called()
+            assert trace == [7], trace
+            assert c.agent.meta.get("status") in ("error", "stopped_usage_limit")
+            assert "IN_PLACE_OK" not in str(a.items) and "IN_PLACE_OK" not in str(events)
+            assert ac.load(c.dir).get("current") != 2
+        print("PASS: explicit sharing-policy denial stops without dispatching to another profile.")
     finally:
         c.busy = False
         c.closed = True

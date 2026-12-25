@@ -5,7 +5,7 @@ $source = [IO.File]::ReadAllText($Manager)
 $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
 foreach ($fn in $ast.EndBlock.Statements) {
     if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $fn.Name -in 'Format-WindowLabel','Format-ResetLeft','Format-LimitsSummary','Write-SafeLine','Get-PageCount','Get-PageSlice',
+        $fn.Name -in 'Format-WindowLabel','Format-ResetLeft','Test-QuotaDisplayStale','Format-LimitsSummary','Write-SafeLine','Get-PageCount','Get-PageSlice',
             'Write-SlotLine','Write-SlotHeader','Get-SlotAccountWidth','Get-LimitLayout','Write-QuotaMeter','Write-QuotaColumns','Render-MetaLine','Render-FullScreen','Render-NoteLine',
             'Render-PromptLine','Get-ProfileWindows','Update-ServerStartup','Update-ProfileWindows','Test-SlotAvailable','Open-Slot','Test-LimitsDue','Has-LinkedLimits','Receive-BackgroundLimits') {
         . ([scriptblock]::Create($fn.Extent.Text.Replace('[Console]::SetCursorPosition(', '$script:cursor = @(')))
@@ -90,6 +90,12 @@ foreach ($script:w in 79..124) {
     Check ($paints.Count -eq 4 -and $paints[0].Color -eq 'Green' -and $paints[2].Color -eq 'Red') 'Background colors'
     Check ($lines[0].IndexOf('Тариф') -eq $lines[1].IndexOf('PLUS')) 'Alignment of plan'
 }
+# Source marked the snapshot stale even though it was checked moments ago.
+$lim | Add-Member -NotePropertyName stale -NotePropertyValue $true
+$script:screen=''; $script:paints=@()
+Write-QuotaColumns $slots[0] 60 $false '|'
+Check ($screen.Contains('~PLUS') -and $paints[0].Color -eq 'Gray') 'Explicit cache flag survives a recent timestamp'
+$lim.stale = $false
 foreach ($rem in 0,0.1,5,6,25,26,50,99.9,100) {
     $script:paints=@(); $script:screen=''
     Write-QuotaMeter @{remaining_percent=$rem} 14 $false

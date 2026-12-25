@@ -15,6 +15,8 @@ FILES = (
     "SKILL.md",
     "agents_panel.py",
     "auto_chat.py",
+    "auto_settings.py",
+    "fh-auto-settings",
     "auto_chat.js",
     "helper_choice.py",
     "freehand-web.py",
@@ -36,6 +38,7 @@ MODES = ("Isolated", "Agents", "Shared")
 
 def links():
     yield BIN / "fh-agent", ROOT / "fh-agent"
+    yield BIN / "fh-auto-settings", ROOT / "fh-auto-settings"
     for home in HOME.glob(".freehand-*"):
         if (
             re.fullmatch(r"\.freehand-[1-9][0-9]*", home.name)
@@ -134,7 +137,7 @@ def install(mode):
     contents["install-chat.py"] = Path(__file__).read_bytes()
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name, data in contents.items():
-        replace(ROOT / name, data, 0o700 if name == "fh-agent" else 0o600)
+        replace(ROOT / name, data, 0o700 if name in ("fh-agent", "fh-auto-settings") else 0o600)
     for path, target in links():
         if not path.is_symlink():
             path.parent.mkdir(parents=True, exist_ok=True)

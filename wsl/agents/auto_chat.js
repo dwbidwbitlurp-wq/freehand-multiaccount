@@ -12,14 +12,14 @@ function fhResetLabel(p,key){
   const epoch=p.resets?.[key],full=fhQuotaDate(epoch);
   if(!full)return null;
   const minutes=Math.ceil((epoch*1000-Date.now())/60000);
-  const small=minutes<=0?'обновл.':minutes<60?`${minutes}м`:minutes<1440?
+  const small=minutes<=0?'проверка':minutes<60?`${minutes}м`:minutes<1440?
     `${Math.floor(minutes/60)}ч ${minutes%60}м`:`${Math.floor(minutes/1440)}д ${Math.floor(minutes%1440/60)}ч`;
   const reset=el('small','fh-reset',small);
   reset.title=`Сброс: ${full} · местное время`;
   return reset;
 }
 // Routing belongs to this conversation. Changing it never stops a running agent.
-const fhRouteNotes={waiting:'Ждём сброса лимитов',login:'Пропущен профиль без входа',unavailable:'Пропущен недоступный профиль',reset:'Лимиты восстановились',checking:'Ожидание свежих данных',unmetered:'Без счётчика: переключение по явному ответу API о квоте',low:'Резерв выбран. Переход: 5% за 5 ч, 1% за неделю или потеря показаний.',
+const fhRouteNotes={disabled:'Профиль выключен в Studio',waiting:'Ждём сброса лимитов',login:'Пропущен профиль без входа',unavailable:'Пропущен недоступный профиль',reset:'Лимиты восстановились',checking:'Ожидание свежих данных',unmetered:'Без подтверждённых лимитов: ждём проверки',low:'Резерв выбран. Переход: 5% за 5 ч, 1% за неделю или потеря показаний.',
   five:'Осталось 5% или меньше за 5 часов',week:'Остался 1% или меньше за неделю',skip_week:'Пропущен резерв: меньше 4% за неделю',signal:'После выбора резерва потеряны данные о лимитах',
   quota:'API сообщил об исчерпании квоты',reserve:'Мало лимита, резервов нет',
   blocked:'Проверьте доступ к профилю',unknown:'Нет подтверждённых лимитов',error:'Проверьте очередь'};
@@ -29,13 +29,14 @@ function fhRenderAuto(){
   b.hidden=!view.session||s?.id!==view.session;
   if(b.hidden)return;
   const active=r.mode==='auto';
+  const known=r.mode==='auto'||r.mode==='off';
   const wire=(s.busy||s.elsewhere)?s.studio_wire:null;
   const live=wire?.live?wire.api_slot:null;
   const current=active?r.current:null;
   const split=live?live!==local:current&&current!==local;
   b.dataset.mode=active?'auto':'';
   const when=fhQuotaDate(r.next_check);
-  const label=active?(current?`#${current}${r.warm?' → #'+r.warm:''}`:when?'ждём '+when:'пауза'):'Авто';
+  const label=active?(current?`#${current}${r.warm?' → #'+r.warm:''}`:when?'ждём '+when:'пауза'):known?'Авто':r.reason==='error'?'Авто · сбой':'Авто · …';
   const pause=r.service_pause;
   const detail=active&&pause&&!live?(pause.until*1000>Date.now()?'повтор '+fhQuotaDate(pause.until):`повтор #${pause.slot}`):split?`Окно #${local} · ${live?'API':'Далее'} #${live||current}`:label;
   const content=(active?'Авто · ':'')+detail;
@@ -43,7 +44,9 @@ function fhRenderAuto(){
     if(active)b.replaceChildren(el('span','fh-auto-glow','Авто'),document.createTextNode(' · '+detail));
     else b.textContent=content;
   }
-  const title=[`Окно #${local}`,live?`Запрос через API #${live}`:wire?.api_slot?`Последний запрос: #${wire.api_slot}`:'',
+  b.setAttribute('aria-pressed',String(active));
+  b.setAttribute('aria-busy',String(!known&&r.reason!=='error'));
+  const title=[r.source==='chat'?'Свои настройки чата':'Общие настройки Studio',`Окно #${local}`,live?`Запрос через API #${live}`:wire?.api_slot?`Последний запрос: #${wire.api_slot}`:'',
     current?`Следующие запросы: #${current}`:active?'Очередь на паузе':'',r.warm?`Резерв #${r.warm}`:'',
     when?`Проверка ${when}`:'',r.skipped?.length?'Пропущены: '+r.skipped.map(n=>'#'+n).join(', '):'',
     fhRouteNotes[r.reason]||'Профили чата и помощников'];
@@ -64,23 +67,26 @@ const fhChooseRoute=guard(async ()=>{
   let stop;
   const choice=await openDialog((box,done)=>{
     const list=el('div','fh-order'), bar=el('div','fh-route-actions');
-    const title=el('h2','','Авто · этот чат'), top=el('div','fh-route-top');
+    const title=el('h2','','Авторежим'), top=el('div','fh-route-top');
     box.setAttribute('aria-label',title.textContent);
     const close=fhButton('fh-route-close','',()=>done(null),'close');
     close.title='Закрыть без сохранения';close.setAttribute('aria-label',close.title);
     const active=info.mode==='auto';
     // Keep consent, identity and order in the draft. Only the readings are live.
-    const draft=(p,selected=false)=>({n:p.n,key:p.key,data:p,selected,unknown:!!p.unknown});
-    const order=info.rows.map(p=>draft(p,active&&p.selected));
+    const hasSaved=info.version!=null;
+    const draft=(p,selected=false)=>({n:p.n,key:p.key,data:p,selected,authorized:hasSaved&&!!p.selected,unknown:!!p.unknown});
+    const order=info.rows.map(p=>draft(p,active||hasSaved?!!p.selected:(p.available!==false&&!!p.key)));
+    if(!active)for(const r of order)if(r.selected)r.unknown=!r.data.signal;
     let state=info,sort=info.priority||'auto';
-    const mainSlot=()=>state.current||state.primary||info.local;
+    const mainSlot=()=>state.current||state.primary||(hasSaved?order.find(r=>r.selected)?.n:null)||info.local;
     const primary=()=>order.find(r=>r.n===mainSlot());
     const reserves=()=>order.filter(r=>r.n!==mainSlot());
     const available=r=>!!r?.key&&r.data?.available!==false&&r.data?.key===r.key;
-    const selected=()=>reserves().filter(r=>r.selected&&available(r));
+    const retained=r=>r?.authorized&&r.key&&r.data?.key===r.key;
+    const selected=()=>reserves().filter(r=>r.selected&&(available(r)||retained(r)));
     const entry=({n,key,unknown})=>({n,key,unknown});
     function select(r,checked){
-      if(!available(r)||checked===r.selected)return;
+      if((!available(r)&&!(retained(r)&&!checked))||checked===r.selected)return;
       r.selected=checked;r.unknown=checked&&!r.data.signal;
     }
     const status=el('span','fh-route-state');status.dataset.sid=sid;
@@ -92,19 +98,27 @@ const fhChooseRoute=guard(async ()=>{
     const queue=el('div','fh-route-queue'), sequence=el('span','fh-sequence');
     sequence.setAttribute('aria-live','polite');
     queue.append(el('span','','Резерв'),sequence);
+    const card=el('div','fh-auto-card'),cardHead=el('div','fh-auto-cardhead');
+    const symbol=el('span','fh-auto-symbol');symbol.append(icon('activity'));symbol.setAttribute('aria-hidden','true');
+    const cardTitle=el('b','fh-auto-cardtitle'),cardInfo=el('p','fh-auto-cardinfo');
+    const cardWords=el('div');cardWords.append(cardTitle,cardInfo);
+    const scope=el('span','fh-auto-scope');cardHead.append(symbol,cardWords,scope);card.append(cardHead);
+    const consent=el('p','fh-auto-consent','При переходе выбранный профиль получит контекст чата. Используйте только разрешённые аккаунты.');
+    card.append(consent);
     const mode=el('div','fh-cycle'),description=el('p','fh-cycle-explain');
-    const cycle=el('input');cycle.type='checkbox';cycle.checked=[5,10].includes(info.interval);
+    const defaultInterval=hasSaved&&[0,5,10].includes(info.interval)?info.interval:5;
+    const cycle=el('input');cycle.type='checkbox';cycle.checked=defaultInterval>0;
     cycle.disabled=!info.supported;cycle.id='fh-wait-reset';
     const switchLabel=el('label');switchLabel.append(cycle,el('b','','Ждать сброса'));
     const minutes=el('select','fh-interval');minutes.setAttribute('aria-label','Период проверки лимитов');
     for(const n of [5,10])minutes.add(new Option(`Раз в ${n} мин`,n));
-    minutes.value=String(info.interval||5);
+    minutes.value=String(defaultInterval||5);
     mode.append(switchLabel,minutes);cycle.onchange=update;minutes.onchange=update;
     const toggle=el('input');toggle.type='checkbox';toggle.id='fh-check-all';
     toggle.title='Выбрать все резервы, включая ожидающие сброса';toggle.setAttribute('aria-label',toggle.title);
     const all=el('label','fh-all');all.append(toggle,el('span','','Все'));
     toggle.onchange=()=>{
-      for(const r of reserves())select(r,toggle.checked);
+      for(const r of reserves())if(available(r)||(!toggle.checked&&retained(r)))select(r,toggle.checked);
       draw();
     };
     const waiting=el('div','fh-waiting'),notice=el('p','fh-route-warning');
@@ -128,17 +142,17 @@ const fhChooseRoute=guard(async ()=>{
       checkNow.title=!save.hidden?'Сначала сохраните очередь':'Одна проверка в минуту на весь чат. Если есть работа, она продолжится.';
       if(left&&!running)checkClock=setTimeout(showCheck,1000);
     }
-    mode.insertBefore(checkNow,minutes);
+    card.append(checkNow);
     queue.append(all,waiting);
     const save=fhButton(active?'btn fh-save':'btn ink fh-enable',active?'Сохранить':'Включить авто',()=>{
       if(save.disabled)return;
-      done({mode:'auto',primary:entry(primary()),priority:sort,expected_current:state.current??null,
+      done({mode:'auto',verified_only:true,primary:entry(primary()),priority:sort,expected_current:state.current??null,
         interval:cycle.checked?Number(minutes.value):0,order:selected().map(entry)});
     });
     save.title='Основной профиль не меняется при выборе резерва';
     const heading=el('div','fh-route-head');
     const cols=[['five_hour','5 ч'],['week','Неделя']];
-    const blockedText={duplicate:'Повтор аккаунта',signed_out:'Нужен вход',denied:'Нет доступа',mismatch:'Другая почта',
+    const blockedText={disabled:'Выключен',duplicate:'Повтор аккаунта',signed_out:'Нужен вход',denied:'Нет доступа',mismatch:'Другая почта',
       banned:'Блокировка',suspended:'Приостановлен',deactivated:'Деактивирован',
       subscription_expired:'Подписка истекла',throttled:'Пауза сервиса'};
     const percent=x=>x==null?'—':`${x}%`;
@@ -146,7 +160,8 @@ const fhChooseRoute=guard(async ()=>{
     const skipped=p=>state.skipped?.includes(p.n);
     const pending=p=>checking(p)||skipped(p)||p.blocked;
     const paused=p=>p.reserve_low||p.spent;
-    const group=p=>pending(p)?3:paused(p)?2:p.left==null?1:0;
+    const verified=p=>p.ready===true&&p.signal&&!p.blocked&&!p.stale;
+    const group=p=>pending(p)?3:paused(p)?2:verified(p)?0:1;
     function reorder(key){
       sort=key;
       const now=Date.now()/1000;
@@ -200,8 +215,8 @@ const fhChooseRoute=guard(async ()=>{
       }
       if(p.n===state.warm)return 'Резерв';
       if(!main&&p.n===info.local)return 'Это окно';
-      if(p.left==null)return 'Без счётчика';
-      return main&&active&&!state.current?'На паузе':p.signal?'Готов':'';
+      if(p.left==null)return 'Нет подтверждённых лимитов';
+      return main&&active&&!state.current?'На паузе':verified(p)?'Готов':'Ждём подтверждения';
     }
     // The label, inputs, meters and buttons keep their DOM identity across polls.
     function readout(parent,main=false){
@@ -250,15 +265,21 @@ const fhChooseRoute=guard(async ()=>{
     let initial,conflict=false;
     function update(){
       const rows=reserves(),chosen=selected();
-      const ready=chosen.filter(({data:p})=>!pending(p)&&!paused(p));
-      const wait=chosen.filter(({data:p})=>!pending(p)&&paused(p));
+      const ready=chosen.filter(r=>available(r)&&!pending(r.data)&&!paused(r.data)&&verified(r.data));
+      const unknown=chosen.filter(r=>available(r)&&!pending(r.data)&&!paused(r.data)&&!verified(r.data));
+      const wait=chosen.filter(r=>available(r)&&!pending(r.data)&&paused(r.data));
       const names=items=>items.map(r=>'#'+r.n).join(' → ');
       const route=names(ready);
-      text(sequence,route||(chosen.length?'Нет готовых':'Отметьте профили ниже'));sequence.title=route;
+      card.dataset.mode=active&&!conflict?'auto':'off';
+      text(cardTitle,conflict?'Настройки изменились':active?(state.service_pause||state.next_check?'Авто · ожидание':'Авто включено'):'Авто выключено');
+      text(cardInfo,[cycle.checked?`Проверка раз в ${minutes.value} мин`:'Один проход',`Выбрано: ${chosen.length+Number(!!primary()&&available(primary()))}`,
+        wait.length?`Ждут сброса: ${wait.length}`:null,unknown.length?`Без лимитов: ${unknown.length}`:null].filter(Boolean).join(' · '));
+      text(scope,info.source==='chat'?'Этот чат':'Общие · Studio');
+      text(sequence,route||(chosen.length?'Нет подтверждённых готовых':'Отметьте профили ниже'));sequence.title=route;
       const delay=wait.length?(!state.interval&&wait.some(r=>r.data.spent)?'Исчерпаны: ':'Ждут сброса: ')+names(wait):'';
       waiting.hidden=!delay;text(waiting,delay);waiting.title=delay;
-      const total=rows.filter(available).length,count=chosen.length;
-      toggle.checked=total>0&&count===total;toggle.indeterminate=count>0&&count<total;
+      const total=rows.filter(available).length,count=chosen.length,availableCount=chosen.filter(available).length;
+      toggle.checked=total>0&&availableCount===total;toggle.indeterminate=availableCount>0&&availableCount<total;
       toggle.disabled=!state.supported||!total;
       cycle.disabled=!state.supported;minutes.disabled=!cycle.checked||!state.supported;
       text(description,cycle.checked?'После исчерпания лимитов ждём сброса и проверяем очередь по порядку.':'Один проход: когда лимиты закончатся, задача остановится.');
@@ -266,16 +287,17 @@ const fhChooseRoute=guard(async ()=>{
       const signature=JSON.stringify([sort,cycle.checked?minutes.value:null,sort==='manual'?chosenIds:chosenIds.sort((a,b)=>a-b)]);
       if(initial===undefined)initial=signature;
       save.hidden=active&&signature===initial;
+      if(active&&signature!==initial&&!conflict){card.dataset.mode='off';text(cardTitle,'Изменения не сохранены');}
       const main=primary();
       // Never promote an account first discovered by a background read.
       const original=info.rows.find(p=>p.n===mainSlot());
-      const invalid=!available(main)||!original||
+      const invalid=(!available(main)&&!retained(main))||!original||
         (active&&(state.current||state.primary)&&(!original.selected||!main.data.selected));
       const pause=state.service_pause;
       const message=conflict?'Настройки изменились в другом окне. Откройте «Авто» заново.':
         !state.supported?'Нужен вход в ChatGPT через Freehand.':invalid?'Проверьте вход в основной профиль.':
         pause?(pause.until*1000>Date.now()?`Пауза сервиса${pause.status>=400?' · '+pause.status:''} · повтор через #${pause.slot} в ${fhQuotaDate(pause.until)}`:`Возобновляем через #${pause.slot}…`):
-        state.next_check?'Ждём сброса · следующая проверка '+fhQuotaDate(state.next_check):
+        state.next_check?'Ожидание лимитов · следующая проверка '+fhQuotaDate(state.next_check):
         active&&!state.current?'Очередь исчерпана. Выберите резерв.':'';
       notice.hidden=!message;text(notice,message);
       save.disabled=conflict||!state.supported||invalid||(!count&&!cycle.checked);
@@ -303,8 +325,8 @@ const fhChooseRoute=guard(async ()=>{
       return {line,refresh(i,length){
         const ok=available(r);
         if(!ok)line.dataset.blocked='true';else delete line.dataset.blocked;
-        line.title=ok&&r.data.left==null?'Без подтверждённых лимитов: переход по ответу API о квоте':'';
-        chk.checked=ok&&r.selected;chk.disabled=!ok||!state.supported;
+        line.title=ok&&r.data.left==null?'Без подтверждённых лимитов: ждём проверки.':'';
+        chk.checked=(ok||retained(r))&&r.selected;chk.disabled=(!ok&&!(retained(r)&&r.selected))||!state.supported;
         moves[0].disabled=i===0;moves[1].disabled=i===length-1;
         render(r);
       }};
@@ -340,10 +362,25 @@ const fhChooseRoute=guard(async ()=>{
       el('p','','«Все» включает и ожидающих. Сбой или временный пропуск не снимает галочку. Стрелки задают ручной порядок независимо от статуса.'),
       el('p','','Приоритет: полные 5 ч, затем ближайший сброс. Без показаний — после готовых. Если не хватает обоих лимитов, ждём обоих сбросов. Галочки и стрелки меняют только резерв. После выключения каждый агент использует аккаунт своего сервера.'),
       el('p','','Окно читает кэш примерно раз в 10 с, без отдельной проверки лимитов. Резерв → переход: 5 ч — 10% → 5%, неделя — 2% → 1%. В резерв берём от 4% за неделю.'),
-      el('p','','Переход без открытия новых вкладок. Если после выбора резерва пропали данные, переход сразу. Без счётчика — по ответу API об исчерпании квоты.'),
-      el('p','','Нажмите на лимит, чтобы отсортировать по остатку, или на «Сброс» — по ближайшему времени. При наведении — точная дата. Без счётчика после паузы пробуем продолжить саму задачу. Если сервис указал срок сброса, ждём до него.'),
+      el('p','','Переход без открытия новых вкладок. Если после выбора резерва пропали данные, переход сразу. Профили без подтверждённых лимитов сохраняются в списке, но ждут проверки.'),
+      el('p','','Нажмите на лимит, чтобы отсортировать по остатку, или на «Сброс» — по ближайшему времени. При наведении — точная дата. Без подтверждённых показаний ждём проверки. Если сервис указал срок сброса, ждём до него.'),
       el('p','','Очередь общая для чата и его помощников. Оставьте исходный сервер включённым.'));
     bar.append(save);
+    if(info.source==='chat'){
+      const inherit=fhButton('btn fh-inherit','Вернуть общие',async()=>{
+        const yes=await stackedDialog((ask,resolve)=>{
+          const heading=el('h2','','Вернуть общие настройки?');
+          ask.setAttribute('aria-label',heading.textContent);
+          ask.append(heading,el('p','','Для этого чата снова будут действовать настройки Studio, в том числе включение авторежима и выбранные профили.'));
+          const actions=el('div','fh-route-actions');
+          actions.append(fhButton('btn','Отмена',()=>resolve(false)),fhButton('btn ink','Вернуть',()=>resolve(true)));
+          ask.append(actions);
+        },'fh-off-confirm');
+        if(yes&&sid===view.session&&box.open)done({action:'inherit'});
+      });
+      inherit.title='Удалить только индивидуальные настройки чата';
+      bar.append(inherit);
+    }
     if(active){
       const off=fhButton('btn fh-off','Выключить авто',async()=>{
         if(off.disabled)return;
@@ -365,7 +402,10 @@ const fhChooseRoute=guard(async ()=>{
     }
     const meta=el('div','fh-route-meta');
     meta.append(guide,el('span','','При переходе резерв получит контекст чата.'));
-    box.append(top,fixed,queue,list,notice,mode,description,meta,bar);
+    const advanced=el('details','fh-route-advanced');
+    const summary=el('summary','','Настроить вручную');
+    advanced.append(summary,queue,list,mode,description,meta);
+    box.append(top,card,fixed,notice,advanced,bar);
 
     // State events can change the active account during a cache read. Never
     // let that older response rewind the route or replace the draft/version.
@@ -373,7 +413,7 @@ const fhChooseRoute=guard(async ()=>{
     const liveState=()=>view.state?.id===sid?view.state.fh_auto:null;
     let last=JSON.stringify(liveState());
     function apply(next){
-      if((next.version??null)!==(info.version??null)||(next.mode==='auto')!==active)conflict=true;
+      if((next.version??null)!==(info.version??null)||(next.mode==='auto')!==active||(next.source&&info.source&&next.source!==info.source))conflict=true;
       if(!conflict)state={...state,...next};
       draw();
     }
@@ -410,7 +450,7 @@ const fhChooseRoute=guard(async ()=>{
   const saved=await api(url,{action:'save',...choice,version:info.version});
   if(sid!==view.session)return;
   view.state.fh_auto={...saved,local:info.local};fhRenderAuto();drawSendButton();
-  toast(saved.mode==='off'?'Авто выключено':saved.current?`Следующие запросы: #${saved.current}`:saved.next_check?'Ждём сброса · проверка '+fhQuotaDate(saved.next_check):'Нет доступного резерва. Проверьте очередь.');
+  toast(choice.action==='inherit'?'Действуют общие настройки Studio':saved.mode==='off'?'Авто выключено':saved.current?`Следующие запросы: #${saved.current}`:saved.next_check?'Ждём сброса · проверка '+fhQuotaDate(saved.next_check):'Нет доступного резерва. Проверьте очередь.');
 });
 {
   const b=fhButton('chip','Авто',()=>fhChooseRoute());b.hidden=true;b.id='fh-auto';

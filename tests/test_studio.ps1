@@ -1,6 +1,15 @@
 ﻿#requires -Version 5.1
+param([string]$ScreenshotDir='')
 $ErrorActionPreference = 'Stop'
 if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'Use powershell.exe -STA' }
+$capture = ''
+if ($ScreenshotDir) {
+    $capture = [IO.Path]::GetFullPath($ScreenshotDir)
+    [void](New-Item -Path $capture -ItemType Directory -Force)
+    foreach ($name in 'studio-profiles-demo.png','studio-auto-demo.png','studio-auto-advanced-demo.png','studio-stats-demo.png') {
+        if (Test-Path -LiteralPath (Join-Path $capture $name)) {throw "Screenshot already exists: $name. Choose a new output directory."}
+    }
+}
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 [void](New-Item -ItemType Directory -Path $dir)
 try {
@@ -10,7 +19,7 @@ try {
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'freehand-manager.ps1'),[ref]$tokens,[ref]$errors)
     $safe = $ast.EndBlock.Statements | Where-Object {
         $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $_.Name -in 'Format-LimitsSummary','Format-WindowLabel','Format-ResetLeft','Update-ProfileWindows','Has-LinkedLimits','Test-LimitsDue','Receive-BackgroundLimits','Test-SlotAvailable','Test-EmptySlot','Test-CanLinkLimits','Get-NextReadySlot'
+        $_.Name -in 'Test-QuotaDisplayStale','Format-LimitsSummary','Format-WindowLabel','Format-ResetLeft','Update-ProfileWindows','Has-LinkedLimits','Test-LimitsDue','Receive-BackgroundLimits','Test-SlotAvailable','Test-EmptySlot','Test-CanLinkLimits','Get-NextReadySlot'
     }
     $mock = @'
 param($ConfigPath,[switch]$LibraryOnly)
@@ -57,6 +66,7 @@ function Open-Slot { param($Slot,$Mode,$AlreadyRunning,$SignedIn) "mock $Slot $M
     if (!$source.Contains($marker)) { throw 'Missing dialog marker' }
     $probe = @'
 $win.ShowActivated=$false; $win.ShowInTaskbar=$false; $win.Opacity=0
+$script:statsNext=$script:autoNext=[datetime]::MaxValue
 if ($ui.BlankTitle.Text -ne 'Загружаем профили…' -or $ui.Found.Text -or $ui.NewSlot.IsEnabled) { throw 'False empty state before first frame' }
 Set-Content "$path.fail" '1'
 $win.Show()
@@ -91,6 +101,124 @@ try {
             if ($found) { return $found }
         }
     }
+    # Render the actual WPF client visual, not a hand-drawn reconstruction.
+    # A VisualBrush captures the native layout without the OS-specific title bar.
+    function Save-FixtureScreenshot([string]$Name) {
+        if (!$script:FixtureCaptureDir) { return }
+        $priorOpacity=$win.Opacity
+        $win.Opacity=1
+        try {
+            $win.UpdateLayout()
+            [void]$win.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Render,[action]{})
+            $content=[Windows.FrameworkElement]$win.Content
+            $w=$content.ActualWidth; $h=$content.ActualHeight
+            if ($w -lt 1 -or $h -lt 1) {throw 'WPF screenshot has no layout'}
+            $visual=[Windows.Media.DrawingVisual]::new()
+            $dc=$visual.RenderOpen()
+            try {
+                $bounds=[Windows.Rect]::new(0,0,$w,$h)
+                $dc.DrawRectangle($win.Background,$null,$bounds)
+                $brush=[Windows.Media.VisualBrush]::new($content)
+                $brush.Stretch=[Windows.Media.Stretch]::Fill
+                $dc.DrawRectangle($brush,$null,$bounds)
+            } finally {$dc.Close()}
+            $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([int][Math]::Ceiling($w),[int][Math]::Ceiling($h),96,96,[Windows.Media.PixelFormats]::Pbgra32)
+            $bitmap.Render($visual)
+            $png=[Windows.Media.Imaging.PngBitmapEncoder]::new()
+            $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+            $file=Join-Path $script:FixtureCaptureDir $Name
+            $stream=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+            try {$png.Save($stream)} finally {$stream.Dispose()}
+            Write-Output "Synthetic WPF client capture: $file"
+        } finally {$win.Opacity=$priorOpacity}
+    }
+    # Actual WPF layout on synthetic data only, without provider or WSL requests.
+    $slots[0] | Add-Member NoteProperty Disabled $true -Force
+    $slots[0] | Add-Member NoteProperty SubscriptionExpiresAt $null -Force
+    Show-StudioRows -Rebuild
+    if ($rows[0].Status -ne 'Выключен' -or $rows[0].CanOpen -or $rows[0].Expiry -notmatch 'недоступна') { throw 'Disabled / unknown expiry' }
+    if ($script:FixtureCaptureDir) {
+        $oldCache=$script:InitialCache; $oldWarning=$script:LimitsWarning
+        $script:InitialCache=$false; $script:LimitsWarning=''
+        $savedLimits=@($slots|ForEach-Object{$_.Limits})
+        $now=[DateTimeOffset]::UtcNow
+        $slots[1] | Add-Member NoteProperty SubscriptionExpiresAt ($now.AddDays(17).ToUnixTimeSeconds()) -Force
+        $slotTwoWindow=$slots[1].WindowState
+        $slots[1].WindowState='open'
+        for($i=0;$i -lt $slots.Count;$i++){
+            $slots[$i].Limits=@{state='ok';plan=$(if($i -eq 2){'PRO'}else{'PLUS'});stale=$false;checked=$now.ToUnixTimeSeconds();last_ok=$now.ToUnixTimeSeconds();
+                windows=@(@{minutes=300;remaining_percent=@(84,97,54,18,30,4,100,46,72,36,61,27)[$i%12];resets_at=$now.AddMinutes(30+15*$i).ToUnixTimeSeconds()},@{minutes=10080;remaining_percent=@(64,86,28,72,51,14,97,85,16,33,57,9)[$i%12];resets_at=$now.AddDays(2).AddHours(2*$i).ToUnixTimeSeconds()})}
+        }
+        Show-StudioRows -Rebuild
+        Save-FixtureScreenshot 'studio-profiles-demo.png'
+        for($i=0;$i -lt $slots.Count;$i++){$slots[$i].Limits=$savedLimits[$i]}
+        $slots[1].WindowState=$slotTwoWindow
+        $slots[1].SubscriptionExpiresAt=$null
+        $script:InitialCache=$oldCache;$script:LimitsWarning=$oldWarning
+    }
+    $slots[0].Disabled=$false
+    Show-StudioRows -Rebuild
+    Set-AutoData ([pscustomobject]@{
+        Global=[pscustomobject]@{enabled=$false;interval=5;priority='auto';all_profiles=$true;version='demo';order=@();rows=@(
+            [pscustomobject]@{n=1;key='a';available=$true;selected=$true;status='ok';ready=$true;signal=$true;left=90;five_hour=100;week=90},
+            [pscustomobject]@{n=2;key='b';available=$true;selected=$true;status='unlinked';ready=$false;signal=$false;left=$null},
+            [pscustomobject]@{n=3;key='c';available=$true;selected=$true;status='ok';ready=$false;signal=$true;left=0;five_hour=0;week=90},
+            [pscustomobject]@{n=4;key='d';available=$true;selected=$true;status='ok';ready=$false;signal=$true;stale=$true;left=80},
+            [pscustomobject]@{n=5;key='e';available=$true;selected=$true;status='error';ready=$false;signal=$true;blocked=$true;left=75}
+        )}
+        Chats=@([pscustomobject]@{id='synthetic-chat';title='Тестовый чат';source='chat';mode='off';version='chat';interval=0;priority='manual';order=@([pscustomobject]@{n=2;key='b'})})
+    })
+    Select-StudioTab auto
+    if ($ui.AutoPane.Visibility -ne 'Visible' -or $ui.ProfilesPane.Visibility -eq 'Visible' -or $ui.AutoAdvanced.IsExpanded -or !$ui.AutoAll.IsChecked -or @($script:autoRows|Where-Object Selected).Count -ne 5 -or $ui.AutoInterval.SelectedItem.Tag -ne '5') { throw 'Auto defaults / compact tab' }
+    if ($ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush]) { throw 'Off state must not glow' }
+    if (@($script:autoRows|Where-Object Status -eq 'Готов').Count -ne 1 -or $script:autoRows[2].Status -notmatch 'Мало лимита' -or $script:autoRows[3].Status -notmatch 'Устаревшие' -or $script:autoRows[4].Status -notmatch 'Временный сбой') {throw 'Unknown, low, stale and temporary rows cannot look ready'}
+    Press $ui.AutoPower
+    if (!$script:autoDirty -or !$ui.AutoSave.IsEnabled -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush]) { throw 'Unsaved state must not glow' }
+    $script:autoDirty=$false
+    $script:autoData.Global.enabled=$true
+    Set-AutoData $script:autoData
+    if ($ui.AutoPower.Background -isnot [Windows.Media.LinearGradientBrush]) { throw 'Confirmed Auto indicator' }
+    $ui.AutoInterval.SelectedIndex=1
+    if (!$script:autoDirty -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush] -or $ui.AutoNote.Text -notmatch 'не подтверждено') {throw 'Edited draft indicator must be neutral until save/read'}
+    $script:autoDirty=$false
+    Set-AutoData $script:autoData
+    if ($script:FixtureCaptureDir) {
+        Save-FixtureScreenshot 'studio-auto-demo.png'
+        $ui.AutoAdvanced.IsExpanded=$true
+        Save-FixtureScreenshot 'studio-auto-advanced-demo.png'
+        $ui.AutoAdvanced.IsExpanded=$false
+    }
+    $ui.AutoTargets.SelectedIndex=1
+    if ($ui.AutoInherit.Visibility -ne 'Visible' -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush] -or $ui.AutoInterval.SelectedItem.Tag -ne '0' -or @($script:autoRows|Where-Object Selected).Count -ne 1 -or @($script:autoRows|Where-Object Selected)[0].N -ne 2) { throw 'Independent per-chat override preserves OFF selection and interval' }
+    # Global OFF with a custom order must not become all profiles / 5 min in an inherited chat.
+    $g=$script:autoData.Global
+    $g.enabled=$false;$g.interval=10;$g.all_profiles=$false;$g.order=@([pscustomobject]@{n=1;key='a'})
+    foreach($r in $g.rows){$r.selected=$r.n -eq 1}
+    Set-AutoData ([pscustomobject]@{Global=$g;Chats=@([pscustomobject]@{id='inheriting';title='Другой тестовый чат';source='global';mode='off';version='g-v1';interval=10;priority='auto';order=$g.order})})
+    $ui.AutoTargets.SelectedIndex=1
+    if ($ui.AutoInterval.SelectedItem.Tag -ne '10' -or $ui.AutoAll.IsChecked -or @($script:autoRows|Where-Object Selected).Count -ne 1 -or @($script:autoRows|Where-Object Selected)[0].N -ne 1) {throw 'Inherited OFF policy changed on display'}
+    Press $ui.AutoPower
+    if (!$ui.AutoSave.IsEnabled -or $ui.AutoInterval.SelectedItem.Tag -ne '10' -or @($script:autoRows|Where-Object Selected).Count -ne 1 -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush]) {throw 'Enabling inherited draft must not silently authorize new profiles'}
+    $script:autoDirty=$false
+    $days=@(foreach($n in 0..364){[pscustomobject]@{date=([datetime]::UtcNow.Date.AddDays($n-364)).ToString('yyyy-MM-dd');tokens=$(if($n -eq 0){$null}elseif($n -eq 364){0}else{42});partial=($n -eq 0)}})
+    $script:statsData=[pscustomobject]@{schema=1;timezone='UTC';days=$days;lifetime_tokens=123;partial=$true;stale=$true;accounts=4;accounts_with_usage=3;current_accounts=2;fresh_accounts=1;streak=2;last_seen=$null}
+    Show-Stats $script:statsData
+    Select-StudioTab stats
+    if ($ui.StatsPane.Visibility -ne 'Visible' -or $ui.StatsHeatmap.Children.Count -ne 365 -or $ui.StatsTokens.Text -ne '123' -or $ui.StatsStatus.Text -notmatch 'неполная' -or $ui.StatsHeatmap.Children[0].ToolTip -notmatch 'нет сведений' -or $ui.StatsHeatmap.Children[364].ToolTip -notmatch '0 токенов') { throw 'Statistics / missing day' }
+    if ($script:FixtureCaptureDir) {
+        $now=[DateTimeOffset]::UtcNow
+        $demoDays=@(foreach($n in 0..364){
+            $date=$now.UtcDateTime.Date.AddDays($n-364)
+            $tokens=if($n -lt 44 -or ($n%29 -eq 0 -and $n -lt 353)){$null}elseif($n%7 -in 0,1 -and $n -lt 353){0}else{([int64](13000+($n*7919)%487000))*$(if($n -gt 320){2}else{1})}
+            [pscustomobject]@{date=$date.ToString('yyyy-MM-dd');tokens=$tokens;partial=($null -eq $tokens -or $n%17 -eq 0)}
+        })
+        $sum=[long]0;foreach($day in $demoDays){if($null -ne $day.tokens){$sum+=[long]$day.tokens}}
+        $example=[pscustomobject]@{schema=1;timezone='UTC';days=$demoDays;lifetime_tokens=([long]$sum+35000000);partial=$true;stale=$true;accounts=12;accounts_with_usage=10;current_accounts=8;fresh_accounts=7;cached_accounts=4;streak=12;streak_partial=$true;last_seen=$now.ToUnixTimeSeconds()}
+        Show-Stats $example
+        Save-FixtureScreenshot 'studio-stats-demo.png'
+        Show-Stats $script:statsData
+    }
+    Select-StudioTab profiles
     $win.Width = $win.MinWidth; $win.Height = $win.MinHeight; $win.UpdateLayout()
     Press $ui.Settings
     $win.UpdateLayout()
@@ -267,7 +395,11 @@ try {
 } finally { $win.Close() }
 '@
     $copy = Join-Path $dir 'studio.ps1'
-    Set-Content $copy ($source.Replace($marker,"`n$probe`n")) -Encoding UTF8
+    # Pass the resolved output location as data, so spaces, apostrophes and
+    # non-ASCII names cannot become PowerShell syntax in the copied test.
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($capture))
+    $setup="`$script:FixtureCaptureDir=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$encoded'))"
+    Set-Content $copy ($source.Replace($marker,"`n$setup`n$probe`n")) -Encoding UTF8
     & $copy -ConfigPath (Join-Path $dir 'demo.json')
     'OK: Studio WPF (isolated)'
 } finally { Remove-Item -LiteralPath $dir -Recurse -Force }

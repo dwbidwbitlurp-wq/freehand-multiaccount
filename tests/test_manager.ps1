@@ -46,7 +46,7 @@ Assert-Eq (Format-ResetLeft ($now - 5)) "сброшен" "past reset"
 $okSlot = [PSCustomObject]@{
     Slot = 1; SignedIn = $true; Email = "user@example.com"
     Limits = [PSCustomObject]@{
-        state = "ok"; plan = "plus"; codex_email = "user@example.com"
+        state = "ok"; checked = $now; plan = "plus"; codex_email = "user@example.com"
         windows = @(
             [PSCustomObject]@{ id = "primary"; minutes = 300; used_percent = 12.0; remaining_percent = 88.0; resets_at = ($now + 3 * 3600 + 25 * 60) },
             [PSCustomObject]@{ id = "secondary"; minutes = 10080; used_percent = 35.0; remaining_percent = 65.0; resets_at = ($now + 4 * 86400 + 6 * 3600) }
@@ -59,6 +59,16 @@ if ($rOk.Text -notmatch "^\[plus\] 5ч: ост\.88% \(3ч 2[45]м\) \| Нед: �
     throw "Unexpected healthy summary: $($rOk.Text)"
 }
 
+foreach ($sample in @(
+    @{checked=$now; stale=$true}, @{checked=($now - 120)}, @{checked=($now + 60)},
+    @{checked='invalid'}, @{checked=$null}, @{checked=$now; disabled=$true}
+)) {
+    $sampleSlot = @{ Disabled=$sample.disabled; Limits=@{state='ok'; checked=$sample.checked; stale=$sample.stale; windows=$okSlot.Limits.windows} }
+    $summary = Format-LimitsSummary $sampleSlot
+    Assert-Eq $summary.Color 'DarkGray' 'cached quota cannot look healthy'
+    if (!$summary.Text.StartsWith('Кэш · ')) { throw 'Missing cache label' }
+}
+
 $rRef = Format-LimitsSummary -SlotObj $okSlot -IsRefreshing:$true -Spinner "/"
 if ($rRef.Text -notmatch "\[обн\. /\]$") { throw "Missing refresh indicator: $($rRef.Text)" }
 
@@ -69,7 +79,7 @@ Assert-Eq $rPend.Text "Лимиты: [обн. -]" "pending refreshing text"
 $limitSlot = [PSCustomObject]@{
     Slot = 3; SignedIn = $true; Email = "u@example.com"
     Limits = [PSCustomObject]@{
-        state = "ok"; plan = "pro"; codex_email = "u@example.com"
+        state = "ok"; checked = $now; plan = "pro"; codex_email = "u@example.com"
         windows = @([PSCustomObject]@{ id = "primary"; minutes = 300; used_percent = 100.0; remaining_percent = 0.0; resets_at = ($now + 42 * 60) })
     }
 }

@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import shutil
+import struct
 import runpy
 import subprocess
 import tempfile
@@ -10,11 +12,27 @@ import threading
 import time
 from pathlib import Path
 
-chrome = os.environ.get("CHROME_EXE", "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe")
-win_temp = (
-    subprocess.check_output(["cmd.exe", "/d", "/c", "echo %TEMP%"], text=True).strip().splitlines()[-1]
-)
-base = Path(subprocess.check_output(["wslpath", "-u", win_temp], text=True).strip())
+linux = not shutil.which("cmd.exe")
+chrome = os.environ.get("CHROME_EXE", shutil.which("chromium") if linux else "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe")
+if linux:
+    base = Path(tempfile.gettempdir())
+else:
+    win_temp = subprocess.check_output(["cmd.exe", "/d", "/c", "echo %TEMP%"], text=True).strip().splitlines()[-1]
+    base = Path(subprocess.check_output(["wslpath", "-u", win_temp], text=True).strip())
+serve = os.environ.get("FH_AUTO_SERVE") == "1"
+preview = os.environ.get("FH_AUTO_PREVIEW")
+preview_arg = None
+if preview:
+    output = Path(preview).resolve()
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"Choose a new screenshot path: {output}")
+    if not output.parent.is_dir():
+        raise FileNotFoundError(f"Screenshot output directory does not exist: {output.parent}")
+    preview = str(output)
+    # Chrome.exe is a Windows process even when launched from WSL.
+    preview_arg = preview if linux else subprocess.check_output(
+        ["wslpath", "-w", preview], text=True
+    ).strip()
 root = Path(__file__).resolve().parents[1] / "wsl/agents"
 with (
     tempfile.TemporaryDirectory(prefix="fh-test-ui-") as tmp,
@@ -29,7 +47,7 @@ with (
     conf = h / ".config/freehand-multi"
     conf.mkdir(parents=True)
     (conf / "config.env").write_text("FH_SLOT_COUNT=2\n")
-    winprofile = subprocess.check_output(["wslpath", "-w", ct], text=True).strip()
+    winprofile = ct if linux else subprocess.check_output(["wslpath", "-w", ct], text=True).strip()
     for key in list(os.environ):
         if key.startswith(("FH_", "FREEHAND_", "OPENAI_", "CODEX_", "ANTHROPIC_", "BROWSER")):
             os.environ.pop(key)
@@ -85,7 +103,7 @@ with (
     auto_chat.auth.list_models = lambda token: [{'slug':'mock'}, {'slug':'mock-alias'}]
     sample_time=int(time.time())
     def demo_quota(n):
-        hours,week={1:(None,None),2:(None,None),3:(100,14),4:(47,23),5:(1,14),6:(95,1),7:(None,None)}[n]
+        hours,week={1:(None,None),2:(95,80),3:(100,14),4:(47,23),5:(1,14),6:(95,1),7:(None,None)}[n]
         return dict(n=n,key=str(n),left=min(hours,week) if hours is not None else None,
                     five_hour=hours,week=week,signal=hours is not None,checked=0,
                     resets={'five_hour':sample_time+{3:7200,4:3600}.get(n,12200), 'week':sample_time+(8000 if n==6 else 18000)} if hours is not None else {},
@@ -130,6 +148,7 @@ with (
     os.environ.update(FH_SLOT="2", FREEHAND_HOME=str(h / ".freehand-2"))
     page, mime = server.STATIC["/app.js"]
     assert page.count(b"// fh-fast-history:") == 1 and b"view.paced" not in page
+    base_page = page
     page += r"""
 window.addEventListener('load',async()=>{
  let step=0, realState, savedState, folCount=0, pickerSaved=false;
@@ -290,7 +309,8 @@ window.addEventListener('load',async()=>{
     const getOrder=()=>[...document.querySelectorAll('.fh-route-line')].map(r=>r.dataset.slot).join(',');
     if(q('.fh-route-primary').dataset.slot!=='2'||getOrder()!=='3,4,1,6,5,7')throw Error('default order '+getOrder());
     const dlg=q('dialog.fh-routing'),guide=q('.fh-route-guide');
-    if(!guide||guide.open||!q('.fh-route-close')||!q('.fh-route-actions .ink').disabled)throw Error('default UI');
+    if(!guide||guide.open||!q('.fh-route-close')||q('.fh-route-actions .ink').disabled||q('.fh-route-advanced').open||q('.fh-auto-card').dataset.mode==='auto')throw Error('default UI');
+    q('.fh-route-advanced').querySelector('summary').click();
     for (const width of [320,390,490]) {
       dlg.style.width=width+'px';
       for(const node of [dlg,q('.fh-order'),q('.fh-route-actions'),q('.fh-route-top')])
@@ -300,9 +320,9 @@ window.addEventListener('load',async()=>{
     guide.querySelector('summary').click();if(!guide.open||!guide.textContent.includes('2% → 1%'))throw Error('help');
     guide.querySelector('summary').click();
     const all=q('#fh-check-all'),cycle=q('#fh-wait-reset');
-    if(!all||all.checked||!cycle||cycle.checked||!q('.fh-interval').disabled)throw Error('wrong defaults');
-    all.click();if(q('.fh-sequence').textContent!=='#3 → #4 → #1'||q('.fh-waiting').textContent!=='Ждут сброса: #6 → #5')throw Error('select all');
-    all.click();cycle.click();if(q('.fh-interval').disabled||q('.fh-route-actions .ink').disabled)throw Error('cycle without reserves');
+    if(!all||!all.checked||!cycle||!cycle.checked||q('.fh-interval').disabled||q('.fh-interval').value!=='5')throw Error('wrong defaults');
+    if(q('.fh-sequence').textContent!=='#3 → #4'||q('.fh-waiting').textContent!=='Ждут сброса: #6 → #5')throw Error('select all');
+    all.click();if(q('.fh-interval').disabled||q('.fh-route-actions .ink').disabled)throw Error('cycle without reserves');
     q('.fh-interval').value='10';q('.fh-sort[data-key="five_hour_reset"]').click();
     if(getOrder()!=='4,3,6,5,1,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
     const third=q('.fh-route-line[data-slot="3"]');
@@ -319,15 +339,16 @@ window.addEventListener('load',async()=>{
     q('.fh-sort[data-key="week"]').click();
     b.click();q('.fh-route-line[data-slot="3"] input').click();q('.fh-route-line[data-slot="4"] input').click();
     q('.fh-route-line[data-slot="3"] button').click();
-    if(getOrder()!=='3,4,5,6,7,1'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
+    if(getOrder()!=='3,4,5,6,7,1'||q('.fh-sequence').textContent!=='#3 → #4')throw Error('manual order');
     q('.fh-route-line[data-slot="4"] input').click();
-    if(q('.fh-sequence').textContent!=='#3 → #1')throw Error('unknown last');
+    if(q('.fh-sequence').textContent!=='#3')throw Error('unknown last');
     all.click();if(!all.checked||!q('.fh-route-line[data-slot="6"] input').checked)throw Error('low-week slot not selected');
     q('.fh-route-actions .ink').click();step++;
   }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
     if(!q('#fh-auto .fh-auto-glow'))throw Error('glow');q('#fh-auto').click();step++;
   }else if(step===302 && q('dialog[open] .fh-route-line')){
-    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('auto not saved');
+    if(q('.fh-auto-card').dataset.mode!=='auto')throw Error('confirmed state missing');q('.fh-route-advanced summary').click();
+    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #4')throw Error('auto not saved');
     if(!q('#fh-wait-reset').checked||q('.fh-interval').value!=='10'||!q('#fh-check-all').checked||!q('.fh-route-line[data-slot="6"] input').checked||!q('.fh-waiting').textContent.includes('#6'))throw Error('all not persisted');
     if(!q('.fh-route-line[data-slot="7"] input').checked)throw Error('failed meter deselected');
     if(!autoPoll)throw Error('no cache reader');
@@ -359,6 +380,7 @@ window.addEventListener('load',async()=>{
     if(routeSaves!==1||!q('#fh-auto').textContent.includes('#2'))throw Error('close changed route');
     q('#fh-auto').click();step++;
   }else if(step===305 && q('dialog[open] .fh-off')){
+    q('.fh-route-advanced summary').click();
     const off=q('.fh-routing .fh-off'),save=q('.fh-save');
     if(!save.hidden||off!==off.parentElement.lastElementChild||off.textContent!=='Выключить авто'||q('.fh-routing').textContent.includes('Закрепить'))throw Error('wrong actions');
     const rgb=getComputedStyle(off).backgroundColor.match(/[0-9.]+/g).map(Number);
@@ -416,6 +438,21 @@ window.addEventListener('load',async()=>{
  },100);
 });
 """.encode()
+    if preview or serve:
+        # The real web UI, using the same temporary profiles and service stubs.
+        page = base_page + r"""
+window.addEventListener('load',()=>{
+  let stage=0;
+  const timer=setInterval(()=>{
+    const pinned=document.querySelector('#pinned-list .row'), auto=document.querySelector('#fh-auto');
+    if(stage===0&&pinned){pinned.click();stage=1;}
+    if(stage===1&&auto&&!auto.hidden&&view.state?.id===view.session){auto.click();stage=2;}
+    if(stage===2&&document.querySelector('dialog[open].fh-routing .fh-auto-card')){
+      clearInterval(timer);document.body.dataset.test='preview';
+    }
+  },100);
+});
+""".encode()
     server.STATIC["/app.js"] = page, mime
 
     # A headless --dump-dom waits forever on an SSE stream. Test live events separately.
@@ -427,6 +464,10 @@ window.addEventListener('load',async()=>{
     httpd, hub = server.make_server(work)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
+        if serve:
+            print(server.address(httpd, hub), flush=True)
+            time.sleep(240)
+            raise SystemExit(0)
         # Windows can take a moment to forward a newly-bound WSL loopback port.
         time.sleep(1.2)
         args = [
@@ -442,7 +483,9 @@ window.addEventListener('load',async()=>{
             "--window-size=1280,900",
             "--timeout=14000",
             "--virtual-time-budget=12000",
+            *(["--no-sandbox", "--disable-dev-shm-usage"] if linux else []),
             "--dump-dom",
+            *(["--screenshot=" + preview_arg] if preview_arg else []),
             server.address(httpd, hub),
         ]
         try:
@@ -451,6 +494,17 @@ window.addEventListener('load',async()=>{
         except subprocess.TimeoutExpired:
             raise RuntimeError("Test Chrome timed out") from None
         page = p.stdout.decode("utf8", "replace")
+        if preview:
+            assert p.returncode == 0 and Path(preview).is_file(), p.stderr.decode("utf8", "replace")[-1200:]
+            # A browser error page can also produce a PNG. Confirm the actual
+            # fixture opened its synthetic Auto dialog before reporting success.
+            assert 'data-test="preview"' in page, "Auto fixture did not render"
+            with Path(preview).open("rb") as png:
+                header = png.read(24)
+            assert len(header) == 24 and header.startswith(b"\x89PNG\r\n\x1a\n") and header[12:16] == b"IHDR", "Invalid screenshot PNG"
+            assert all(struct.unpack(">II", header[16:24])), "Empty screenshot dimensions"
+            print("Saved actual synthetic web UI screenshot", preview)
+            raise SystemExit(0)
         print(
             "Chrome exit",
             p.returncode,

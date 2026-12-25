@@ -152,6 +152,17 @@ function Format-ResetLeft {
     return "${mins}м"
 }
 
+# A new timestamp does not supersede a stale flag from the source.
+function Test-QuotaDisplayStale($SlotObj) {
+    $lim = $SlotObj.Limits
+    if ($SlotObj.Disabled -or $script:InitialCache -or $script:LimitsWarning -or
+        $lim.state -ne 'ok' -or $lim.stale -or -not $lim.checked) { return $true }
+    try {
+        $age = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0) - [double]$lim.checked
+        return (-not ($age -ge 0 -and $age -lt 120))
+    } catch { return $true }
+}
+
 function Format-LimitsSummary {
     param(
         $SlotObj,
@@ -203,6 +214,10 @@ function Format-LimitsSummary {
         if ($IsRefreshing) { $text += " [обн. $Spinner]" }
 
         $col = if ($mismatch -or $minRem -le 5) { "Red" } elseif ($minRem -le 25) { "Yellow" } else { "Green" }
+        if (Test-QuotaDisplayStale $SlotObj) {
+            $text = "Кэш · $text"
+            if (-not $mismatch) { $col = 'DarkGray' }
+        }
         return @{ Text = $text; Color = $col }
     }
 
@@ -345,7 +360,7 @@ function Update-ServerStartup {
 
 function Test-SlotAvailable {
     param($Item)
-    return ($Item.WindowState -eq 'closed' -or ($Item.WindowState -eq 'unknown' -and -not $Item.Running))
+    return (!$Item.Disabled -and ($Item.WindowState -eq 'closed' -or ($Item.WindowState -eq 'unknown' -and -not $Item.Running)))
 }
 
 function Test-EmptySlot($Item) {
@@ -448,6 +463,8 @@ function Get-SlotsState {
             Configured = [bool]$configured
             BrowserStamp = $browserStamp
             ResetStamp = if ($fh) { [string]$fh.reset_stamp } else { '' }
+            Disabled   = (!$fh -or [bool]$fh.disabled)
+            SubscriptionExpiresAt = if ($fh) { $fh.subscription_expires_at } else { $null }
             HasChrome  = $hasChrome
             HasCookies = $hasCookies
             SignedIn   = $signedIn
@@ -461,6 +478,18 @@ function Get-SlotsState {
     [void](Update-ProfileWindows $result (Get-ProfileWindows))
     Update-ServerStartup $result
     return $result
+}
+
+function Set-FhProfileEnabled {
+    param([int]$Slot, [bool]$Enabled, [string]$ExpectedStamp)
+    if ($Slot -lt 1 -or $Slot -gt 500 -or $ExpectedStamp -notmatch '^[0-9]+-[0-9]+-[0-9]+-[0-9]+$') { return $false }
+    $action = if ($Enabled) { 'enable' } else { 'disable' }
+    try {
+        $result = & wsl.exe -d $WslDistro -- sh -c "exec `$HOME/.local/bin/fh-profile $action $Slot $ExpectedStamp" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $row = ($result -join "`n") | ConvertFrom-Json -ErrorAction Stop
+        return ($row.slot -eq $Slot -and $row.enabled -is [bool] -and $row.enabled -eq $Enabled)
+    } catch { return $false }
 }
 
 function Start-BackgroundLimitsRefresh {
@@ -673,14 +702,8 @@ function Open-Slot {
 
     try {
         if ($openChatGptTab) {
-            $chromeArgs = @(
-                "--user-data-dir=`"$UserDataDir`"",
-                "--profile-directory=`"Freehand-$Slot`"",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "https://chatgpt.com"
-            )
-            Start-Process -FilePath $ChromeExe -ArgumentList $chromeArgs -ErrorAction Stop | Out-Null
+            & wsl.exe -d $WslDistro -- sh -c "exec `$HOME/.local/bin/fh-slot $Slot browser" 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { return "Не удалось открыть профиль #${Slot}. Проверьте, включён ли он." }
             if ($startFreehand -and -not $AlreadyRunning) {
                 Start-Sleep -Seconds 2
             }
@@ -692,6 +715,8 @@ function Open-Slot {
             & wsl.exe -d $WslDistro -- sh -c "exec `$HOME/.local/bin/fh-slot $Slot reopen" 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 $note = "Открываю окно #$Slot. Сервер и текущие задачи продолжают работу."
+            } elseif ($LASTEXITCODE -eq 77) {
+                return "Профиль #$Slot отключён."
             } else {
                 $server = Get-SlotsState -Count $script:SlotCount -CacheOnly | Where-Object { $_.Slot -eq $Slot } | Select-Object -First 1
                 if ($null -eq $server -or $server.Running) {
@@ -833,9 +858,7 @@ function Write-QuotaColumns {
             $plan = ([string]$lim.plan -replace '[^a-zA-Z0-9_-]', '').ToUpperInvariant()
             if (-not $plan) { $plan = '—' }
             $old = ([string]$lim.previous_plan -replace '[^a-zA-Z0-9_-]', '').ToUpperInvariant()
-            $stale = [bool]$lim.stale
-            if ($lim.checked) { $stale = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$lim.checked) -ge 120 }
-            if ($script:InitialCache -or $script:LimitsWarning -or $cachedError) { $stale = $true }
+            $stale = Test-QuotaDisplayStale $SlotObj
             $planColor = if ($old -or $stale) { 'Yellow' } else { 'Cyan' }
             if ($old -and $old -ne $plan) {
                 if (($old.Length + $plan.Length + 1) -lt $layout.Plan) { $plan = "$old→$plan" }
@@ -1269,6 +1292,7 @@ try {
                     $statusNote = "Слот #$n вне диапазона 1..$($script:SlotCount). Увеличьте слоты командой + или S $n."
                 } else {
                     $targetSlot = $slots | Where-Object { $_.Slot -eq $n } | Select-Object -First 1
+                    if ($targetSlot.Disabled) { $statusNote = "Профиль #$n отключён."; break }
                     $statusNote = Open-Slot -Slot $n -Mode $mode -AlreadyRunning:([bool]($targetSlot -and $targetSlot.Running)) -SignedIn:([bool]($targetSlot -and $targetSlot.SignedIn))
                     $pageIdx = [int][Math]::Floor(($n - 1) / $pageSize)
                     $slots = Get-SlotsState -Count $script:SlotCount -CacheOnly

@@ -55,6 +55,7 @@ def run(home):
                 "accounts": {
                     "test": {
                         "subject": str(i),
+                        "email": f"user{i}@example.com",
                         "refresh_token": "dummy",
                         "access_token": f"demo_{i}",
                         "expires_at": time.time() + 90000,
@@ -71,6 +72,7 @@ def run(home):
             d / "limits-cache.json",
             dict(
                 checked=time.time() - age,
+                codex_email=f"user{n}@example.com",
                 state=state,
                 windows=[
                     dict(remaining_percent=week, minutes=10080),
@@ -92,6 +94,10 @@ def run(home):
     cache(1)
     cache(2, 89)
     a, b = make(1), make(2)
+    initial = ac.options(a,cfg,{'action':'get'})
+    assert initial['mode']=='off' and initial['source']=='global' and initial['interval']==5
+    assert not ac.path(a).exists()
+    assert ac.inspect_state({"mode":"off","current":None,"order":[{"n":2}]})["primary"]==2
 
     def setup(chat=a, order=(1, 3, 4), mode="auto", priority="manual"):
         return ac.options(
@@ -207,13 +213,13 @@ def run(home):
     # Different entry and continuation thresholds. Windows deliberately reversed.
     cache(1, 100, week=14)
     cache(2, 95, week=3.9)
-    opts = ac.options(a, cfg, {"action": "get"})["rows"]
+    opts = {p["n"]:p for p in ac.options(a, cfg, {"action": "get"})["rows"]}
     assert (
-        opts[0]["five_hour"] == 100
-        and opts[0]["week"] == 14
-        and not opts[0]["reserve_low"]
+        opts[1]["five_hour"] == 100
+        and opts[1]["week"] == 14
+        and not opts[1]["reserve_low"]
     )
-    assert opts[1]["reserve_low"]
+    assert opts[2]["reserve_low"]
     assert setup(a, (2, 1, 3))["current"] == 1
     cache(1, 98, week=3)
     assert setup(a, (1, 2, 3))["current"] == 1
@@ -322,6 +328,209 @@ def run(home):
         ]
         return ag
 
+    # Studio settings share the same on-disk source, locking and version as
+    # the live chat. These rows are synthetic; the meter must never infer.
+    def studio_contract():
+        import auto_settings as pref
+        marker=home/".local/share/fh-agents/.fh-menu-mode"
+        marker.parent.mkdir(parents=True,exist_ok=True); marker.write_text("Shared")
+        before={p:p.read_bytes() if p.is_file() else None for n in range(1,5) for p in
+                (ac.slot_home(n)/'limits-cache.json',ac.slot_home(n)/'codex/auth.json')}
+        for n in range(1,5): cache(n,80)
+        def get(): return pref.cli(["get"],{})
+        def update(**fields): return pref.cli(["set"],{**get(),**fields})
+        def rejected(fn):
+            try: fn()
+            except ValueError: return
+            raise AssertionError("unsafe/stale mutation accepted")
+        first=get()
+        assert first['interval']==5 and first['all_profiles'] and not first['enabled']
+        assert all(r['selected'] for r in first['rows'])
+        inactive=make(0x1a0); active=make(0x1a1); future=make(0x1a2)
+        setup(inactive,(),"off")
+        cache(4,None,'pending')
+        order=[checked(n) for n in range(1,5)]
+        policy=update(enabled=True,order=order)
+        assert [e['n'] for e in policy['order']]==[1,2,3,4]
+        rejected(lambda: pref.cli(['set'],dict(first,enabled=True,order=order)))
+        astate=ac.options(active,cfg,{'action':'get'})
+        assert astate['source']=='global' and astate['mode']=='auto' and astate['current']==1
+        records={r['id']:r for r in pref.cli(['chats'],{})['chats']}
+        assert records[active.name]['version']==astate['version']
+        assert records[inactive.name]['source']=='chat' and records[inactive.name]['mode']=='off'
+        assert ac.load(future,eligible=True)['policy_version']==policy['version']
+        unavailable=next(r for r in policy['rows'] if r['n']==4)
+        assert unavailable['selected'] and unavailable['available'] and not unavailable['ready']
+        cache(4,None,'denied')
+        temporary=next(r for r in get()['rows'] if r['n']==4)
+        assert temporary['selected'] and temporary['available'] and temporary['blocked'] and not temporary['ready']
+        cache(4,None,'pending')
+        assert ac.profile(4) and not ac.pickable(ac.profile(4),ac.load(active)['order'][-1])
+        local=pref.cli(['chat-set',active.name],dict(mode='off',interval=5,priority='auto',order=order,version=astate['version']))
+        update(interval=10)
+        assert ac.options(active,cfg,{'action':'get'})['mode']=='off'
+        assert ac.load(future)['interval']==10
+        rejected(lambda: pref.cli(['chat-inherit',active.name],{'version':astate['version']}))
+        restored=pref.cli(['chat-inherit',active.name],{'version':local['version']})
+        assert restored['source']=='global' and restored['interval']==10
+        st=ac.load(active); deadline=time.time()+300
+        waiting=ac.step(active,failed=st['current'],version=st['version'],deadline=deadline)
+        assert ac.waiting(waiting) and waiting['next_check']<=time.time()
+        import helper_choice
+        child_cfg=cfg.copy()
+        with patch.object(helper_choice,'catalog',side_effect=AssertionError('catalog probe while waiting')):
+            helper_choice.select(child_cfg,'named-model-for-test','xhigh',active)
+        assert child_cfg['model']=='named-model-for-test' and child_cfg['reasoning_effort']=='xhigh'
+        checked_slots=[]
+        def fake_meter(n,key):
+            checked_slots.append(n)
+            if n!=4: cache(n,70)
+        with patch.object(ac,'refresh',side_effect=fake_meter):
+            ac._scan(active,waiting)
+        assert sorted(checked_slots)==[2,3,4] and ac.load(active)['current'] in (2,3)
+        assert ac.load(active)['holds']['1']['until']==deadline
+        update(priority='week')
+        assert ac.load(active)['holds']['1']['until']==deadline
+        # Quick Off preserves the precise effective preferences and official
+        # quota holds for inherited and local policies. Re-enable is not a
+        # meter reset or permission to retry the rejected identity.
+        for source in ("global","chat"):
+            turn=make(0x1b0 if source=="global" else 0x1b1)
+            live=ac.load(turn,eligible=True)
+            if source=="chat":
+                chosen=order[1:]
+                saved=pref.cli(["chat-set",turn.name],dict(mode="auto",interval=5,priority="manual",order=chosen,version=live["version"]))
+                live=ac.load(turn)
+            blocked=live["current"]; cutoff=time.time()+1800
+            hold=ac.step(turn,failed=blocked,version=live["version"],deadline=cutoff)
+            shown=ac.options(turn,cfg,dict(action="get"))
+            off=ac.options(turn,cfg,dict(action="save",mode="off",version=shown["version"]))
+            parked=ac.load(turn)
+            assert parked["source"]=="chat" and off["mode"]=="off"
+            assert parked["order"]==hold["order"] and off["interval"]==hold["interval"] and off["priority"]==hold["priority"]
+            assert off["primary"]==hold["order"][0]["n"]
+            blocked_key=next(e["key"] for e in hold["order"] if e["n"]==blocked)
+            assert parked["retained_holds"][blocked_key]["until"]==cutoff
+            on=ac.options(turn,cfg,dict(action="save",mode="auto",order=parked["order"],
+                     priority=off["priority"],interval=off["interval"],version=off["version"],verified_only=True))
+            assert on["mode"]=="auto" and ac.load(turn)["holds"][str(blocked)]["until"]==cutoff
+            assert on["current"]!=blocked
+            if on["current"]:
+                assert ac._pause_service(turn,ac.load(turn),ModelError(403,"temporary"),0)
+                saved_pause=ac.load(turn)["service_pause"]
+                paused_off=ac.options(turn,cfg,dict(action="save",mode="off",version=on["version"]))
+                assert ac.load(turn)["service_pause"]==saved_pause
+                resumed=ac.options(turn,cfg,dict(action="save",mode="auto",interval=off["interval"],
+                     order=parked["order"],priority=off["priority"],version=paused_off["version"],verified_only=True))
+                assert resumed["service_pause"]==saved_pause and resumed["current"]==saved_pause["slot"]
+        # One-pass still retains confirmed quota evidence across a quick
+        # Off/on; never starts a scan. The exact web shape deliberately
+        # supplies no config fields when turning Off.
+        prior_global=get()
+        for source in ("global","chat"):
+            trial=make(0x1b2 if source=="global" else 0x1b3)
+            single=order[:2]
+            cache(1,80); cache(2,0)
+            if source=="global": update(interval=0,order=single)
+            state=ac.load(trial,eligible=True)
+            if source=="chat":
+                pref.cli(["chat-set",trial.name],dict(mode="auto",interval=0,
+                        priority="manual",order=single,version=state["version"]))
+                state=ac.load(trial)
+            cutoff=time.time()+300
+            stopped=ac.step(trial,failed=1,version=state["version"],deadline=cutoff)
+            assert stopped["current"] is None and not ac.waiting(stopped)
+            assert stopped["holds"]["1"]["until"]==cutoff
+            off=ac.options(trial,cfg,dict(action="save",mode="off",version=stopped["version"]))
+            row=next(r for r in ac.options(trial,cfg,dict(action="get"))["rows"] if r["n"]==1)
+            assert row["selected"] and row["spent"] and not row["ready"] and row["hold_until"]==cutoff
+            with patch.object(ac,"schedule_scan",side_effect=AssertionError("one pass scheduled refresh")):
+                on=ac.options(trial,cfg,dict(action="save",mode="auto",interval=0,priority=off["priority"],
+                     version=off["version"],primary=single[0],expected_current=None,order=single[1:],verified_only=True))
+            # A finite pass cannot enter background waiting after a
+            # confirmed rejection, even after explicit toggling.
+            assert on["current"] is None and not ac.waiting(ac.load(trial))
+            assert ac.load(trial)["holds"]["1"]["until"]==cutoff
+            with patch.object(time,"time",return_value=cutoff+1):
+                cache(1,80)
+                off=ac.options(trial,cfg,dict(action="save",mode="off",version=on["version"]))
+                fresh=ac.options(trial,cfg,dict(action="save",mode="auto",interval=0,
+                         priority=off["priority"],version=off["version"],order=single,verified_only=True))
+                assert fresh["current"]==1 and not ac.load(trial)["holds"]
+                # A new denial with no date cannot be cleared by merely
+                # turning Auto off and on, nor by an unchanged fresh meter.
+                denied=ac.step(trial,failed=1,version=fresh["version"])
+            with patch.object(time,"time",return_value=cutoff+10):
+                cache(1,80)
+                off=ac.options(trial,cfg,dict(action="save",mode="off",version=denied["version"]))
+                blocked=ac.options(trial,cfg,dict(action="save",mode="auto",interval=0,
+                         priority=off["priority"],version=off["version"],order=single,verified_only=True))
+                assert blocked["current"] is None and not ac.waiting(ac.load(trial))
+            cache(1,80); cache(2,80)
+        update(interval=prior_global["interval"],priority=prior_global["priority"],order=prior_global["order"])
+        # Changing global policy doesn't authorize a swapped identity,
+        # revive an account without a meter, or touch old explicit off.
+        with patch.object(ac,'identity',return_value=('0'*64,'')):
+            assert not ac.pickable(ac.profile(2),ac.load(active)['order'][1])
+            rejected(lambda:update(order=[{'n':2,'key':'a'*64}]))
+        marker_off=ac.slot_home(2)/'.fh-disabled';marker_off.touch()
+        try:
+            row=next(r for r in get()['rows'] if r['n']==2)
+            assert row['selected'] and row['blocked'] and not row['available']
+            assert ac.profile(2)['blocked']
+            assert update(priority='auto')['order'][1]['key']==order[1]['key']
+        finally: marker_off.unlink()
+        # Same shared directory may be opened with an incompatible slot-local
+        # provider. Its configured inherited/local preference is not active.
+        unsupported=dict(cfg,gateway='https://example.invalid')
+        for local_or_global in (active,inactive):
+            if local_or_global==inactive:
+                existing=ac.load(inactive)
+                pref.cli(['chat-set',inactive.name],dict(version=existing['version'],mode='auto',interval=5,priority='manual',order=order))
+            saved=ac.path(local_or_global).read_bytes()
+            with patch.object(ac,'step',side_effect=AssertionError('unsupported dispatch entered Auto')):
+                result=ac.options(local_or_global,unsupported,{'action':'get'})
+                assert not result['supported'] and result['mode']=='off'
+                class Native:
+                    def __init__(self): self.cfg=unsupported; self.meta={}
+                    def call_model(self): return 'native'
+                    def credentials(self,*_): return None
+                    def _on_stream(self,*_): pass
+                    def _check_cancel(self): pass
+                ag=Native(); ac.attach(ag,local_or_global); assert ag.call_model()=='native'
+            assert ac.path(local_or_global).read_bytes()==saved
+        # Dynamic all mode: first identity in a genuinely new slot is included,
+        # a later login replacing that identity is never silently admitted.
+        d=ac.slot_home(5); d.mkdir()
+        (config/'config.env').write_text('FH_SLOT_COUNT=5\n')
+        pending=get()
+        assert all(e['n']!=5 for e in pending['order'])
+        login={'active':'test','accounts':{'test':{'subject':'new-5','email':'user5@example.com','refresh_token':'dummy'}}}
+        ac.atomic(d/'auth.json',login); captured=get()
+        key5=next(e['key'] for e in captured['order'] if e['n']==5)
+        assert key5==ac.identity(5)[0]
+        login['accounts']['test']['subject']='different-5'; ac.atomic(d/'auth.json',login)
+        again=get()
+        assert next(e['key'] for e in again['order'] if e['n']==5)==key5!=ac.identity(5)[0]
+        assert next(r['blocked'] for r in again['rows'] if r['n']==5)
+        (config/'config.env').write_text('FH_SLOT_COUNT=4\n')
+        nativechat=make(0x1a3); ac.load(nativechat,eligible=True); setup(nativechat,(),'off')
+        native_agent=fake_agent(nativechat,0x1a4)
+        native_agent._send_request=lambda *_: (_ for _ in ()).throw(AssertionError("disabled model dispatch"))
+        disabled=ac.slot_home(1)/'.fh-disabled';disabled.touch()
+        try:
+            try: native_agent.call_model()
+            except ModelError: pass
+            else: raise AssertionError('disabled native slot dispatched')
+        finally: disabled.unlink()
+        for r in (root/'invalid',home/'private-chat'): rejected(lambda r=r: pref.chat_dir(str(r)))
+        marker.write_text('Agents');rejected(get);marker.write_text('Shared')
+        pref._config().unlink()
+        for p,content in before.items():
+            if content is None: p.unlink(missing_ok=True)
+            else: p.write_bytes(content)
+    studio_contract()
+    print("PASS global and local auto inheritance, identity cohort, stale versions, official quota deadlines, all-profile metadata pass, disabled native dispatch, private isolation")
     setup(a, (3, 4))
     opened.clear()
     agents = [fake_agent(a, i) for i in range(3, 8)]
@@ -343,7 +552,7 @@ def run(home):
         if token == "demo_3":
             barrier.wait(timeout=5)
             raise HTTPStatusError(
-                429, '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}'
+                429, '{"error":{"code":"usage_limit_reached"}}'
             )
         return {"model": "server-snapshot", "output": []}
 
@@ -586,6 +795,10 @@ def run(home):
             "access_denied",
             "account_deactivated",
             "content_policy_violation",
+            "subscription_sharing_usage_limit_exceeded",
+            "chatpass_v2_scope_not_authorized",
+            "subscription_sharing_user_not_eligible",
+            "insufficient_quota",
             "partial",
             "tool",
             "stop",
@@ -607,7 +820,9 @@ def run(home):
                 runner._on_stream(
                     "response.function_call_arguments.delta", {"delta": "unfinished"}
                 )
-            raise HTTPStatusError(403, json.dumps({"error": {"code": denial}}))
+            status={"chatpass_v2_scope_not_authorized":401,"subscription_sharing_user_not_eligible":502,
+                    "insufficient_quota":429}.get(denial,403)
+            raise HTTPStatusError(status, json.dumps({"error": {"code": denial}}))
 
         def interrupt(t):
             assert denial in ("stop", "off") and runner._fh_waiting
@@ -627,7 +842,9 @@ def run(home):
         else:
             raise AssertionError("unsafe replay")
         assert seen_tokens == ["demo_3"] and not getattr(runner, "_fh_waiting", False)
-        if denial != "stop":
+        if denial == "off":
+            assert ac.load(c)["mode"]=="off" and ac.load(c)["service_pause"]["slot"]==3
+        elif denial != "stop":
             assert "service_pause" not in ac.load(c)
     print(
         "PASS no retry on hard denial, partial text or tool, Stop/Auto-off cancel service wait"
@@ -885,7 +1102,7 @@ def run(home):
         "PASS original priority, stop, disabling during scan and official unmetered reset time"
     )
     # Simulate several 5 minute rounds in one live turn, including slot 10
-    # without a Codex meter or a provider reset date. Never probe a model.
+    # without a Codex meter but with explicit provider reset dates. Never probe a model.
     (config / "config.env").write_text("FH_SLOT_COUNT=10\n")
     ac.slot_home(10).mkdir()
     ac.atomic(
@@ -895,6 +1112,7 @@ def run(home):
             "accounts": {
                 "test": {
                     "subject": "10",
+                    "email": "user10@example.com",
                     "refresh_token": "dummy",
                     "access_token": "demo_10",
                     "expires_at": time.time() + 90000,
@@ -910,8 +1128,8 @@ def run(home):
         dict(mode="auto", action="save", order=opts, priority="manual", interval=5),
     )
     first = ac.load(wake)
-    ac.step(wake, failed=3, version=first["version"])
-    sleepy = ac.step(wake, failed=10, version=first["version"])
+    ac.step(wake, failed=3, version=first["version"],deadline=time.time()+290)
+    sleepy = ac.step(wake, failed=10, version=first["version"],deadline=time.time()+290)
     assert ac.waiting(sleepy)
     shown = ac.options(wake, cfg, dict(action="get"))
     assert shown["primary"] == 3 and shown["retryable"] == [3, 10]
@@ -949,7 +1167,7 @@ def run(home):
             return {"model": "test", "output": []}
         if token == "demo_3" and g == 2:
             raise HTTPStatusError(503, '{"error":{"code":"unavailable"}}')
-        raise HTTPStatusError(429, '{"error":{"code":"usage_limit_reached"}}')
+        raise HTTPStatusError(429,json.dumps({"error":{"code":"usage_limit_reached","resets_at":time.time()+290}}))
 
     for agent in agents3:
         agent._send_request = retry_unknown
@@ -1112,8 +1330,10 @@ def run(home):
     with patch.object(ac, "schedule_scan") as jobs, ThreadPoolExecutor(8) as pool:
         assert sum(pool.map(click, range(8))) == 1 and jobs.call_count == 1
     ac._scan(nowchat, ac.load(nowchat))
-    assert ac.load(nowchat)["current"] == 4
-    ac.step(nowchat, failed=4, version=version)
+    assert ac.waiting(ac.load(nowchat)) and ac.load(nowchat)["current"] is None
+    # No status on slot 4, no deadline supplied, and a manual button was
+    # pressed. None of those facts grants permission to infer a reset.
+    assert 4 not in ac.options(nowchat,cfg,{"action":"get"})["retryable"]
     due = ac.load(nowchat)["next_check"]
     assert not click(1)
     with (
@@ -1121,6 +1341,11 @@ def run(home):
         patch.object(ac, "schedule_scan") as jobs,
     ):
         assert click(1) and jobs.call_count == 1
+    for cycle in range(3):
+        snap=ac.load(nowchat)
+        with patch.object(time,'time',return_value=snap['next_check']+1):
+            ac._scan(nowchat,snap)
+        assert ac.waiting(ac.load(nowchat)) and ac.load(nowchat)['current'] is None
     print(
         "PASS manual scan: 1/8 simultaneous clicks, cooldown, official deadline respected"
     )
@@ -1135,6 +1360,26 @@ def run(home):
     ):
         ac._scan(z, st)
         assert ac.waiting(ac.load(z))
+    # Legacy and modern profiles must both reject a stale reset timestamp
+    # and unchanged meter following a confirmed quota rejection. Even a
+    # changed timestamp must show that a post-rejection window rolled over.
+    before = 1000
+    p = dict(ac.profile(1), checked=1100, signal=True, linked=True, blocked=False, stale=False,
+             five_hour=80, resets={"five_hour":900})
+    for strict in (False,True):
+        e = dict(checked(1), verified_only=strict)
+        hold = {"reason":"quota","since":before,"quota":{"five_hour":80}, "reset":{"five_hour":900}}
+        snapshot={"waiting_since":before,"holds":{"1":hold},"spent":[1]}
+        assert not ac._ready_after_reset(p,e,snapshot)
+        assert not ac._ready_after_reset(dict(p,resets={"five_hour":1400}),e,snapshot)
+        assert ac._ready_after_reset(dict(p,five_hour=81),e,snapshot)
+        hold["reset"]["five_hour"]=1050
+        assert not ac._ready_after_reset(dict(p,resets={"five_hour":1050}),e,snapshot)
+        assert ac._ready_after_reset(dict(p,resets={"five_hour":1400}),e,snapshot)
+        hold["until"]=1150
+        assert not ac._ready_after_reset(dict(p,resets={"five_hour":1400}),e,snapshot)
+        assert ac._ready_after_reset(dict(p,checked=1151),e,snapshot)
+    print("PASS post-quota stale reset timestamps rejected in old and new queues")
     cache(1, 70)
     cache(2, 80)
     setup(z, (1, 2))
@@ -1181,6 +1426,30 @@ def run(home):
         with patch.object(time, "time", return_value=fixed + 20):
             ac.refresh(1, info["key"])
         assert len(saw) == 2
+    # Malformed local lock/stamp files must fail closed without blocking
+    # either the refresh worker or the model. No provider work is permitted.
+    root_lock=config/"refresh.lock"
+    stamp_lock=ac.slot_home(1)/".fh-auto-check"
+    target=home/"unrelated"
+    target.write_text("keep")
+    with patch.dict(ac.limits(), fetch_codex_limits=lambda *a,**kw: (_ for _ in ()).throw(AssertionError("unsafe lock reached provider"))):
+        for lock_path in (root_lock,stamp_lock):
+            original=lock_path.read_bytes()
+            for kind in ("fifo","symlink","directory"):
+                lock_path.unlink(missing_ok=True)
+                if kind=="fifo": os.mkfifo(lock_path)
+                elif kind=="symlink": lock_path.symlink_to(target)
+                else: lock_path.mkdir()
+                try:
+                    started=time.monotonic()
+                    ac.refresh(1,info["key"])
+                    assert time.monotonic()-started<1
+                    assert target.read_text()=="keep"
+                finally:
+                    if kind=="directory": lock_path.rmdir()
+                    else: lock_path.unlink(missing_ok=True)
+                    lock_path.write_bytes(original)
+    print("PASS malformed refresh locks/stamps never block or touch unrelated files")
     print(
         "PASS per-slot coalescing over 16 concurrent checks, 10s cadence and service backoff"
     )

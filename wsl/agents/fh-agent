@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import re
+import runpy
 import select
 import subprocess
 import sys
@@ -124,6 +125,27 @@ def parent_turn(chat):
     return None
 
 
+def lock_for_launch(lock, d, resume):
+    # Terminal JSON is written just before the worker exits and releases its lock.
+    # Only wait for that specific completed job, never queue behind a running ask.
+    previous = None
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if previous is not None and read(d / "job.json").get("started") != previous:
+                raise ValueError(f"{d.name}: запрос уже изменился.")
+            return
+        except BlockingIOError:
+            if resume and time.monotonic() < deadline:
+                job = read(d / "job.json")
+                if job.get("state") != RUNNING and job.get("started") is not None and previous in (None, job["started"]):
+                    previous = job["started"]
+                    time.sleep(0.025)
+                    continue
+            raise ValueError(f"{d.name}: ещё работает.") from None
+
+
 def launch(d, cmd, task, effort, model):
     if not task.strip():
         raise ValueError("Задача не может быть пустой.")
@@ -143,10 +165,7 @@ def launch(d, cmd, task, effort, model):
     elif not (d / "job.json").is_file():
         raise ValueError(f"{d.name}: нет такого агента.")
     with (d / "job.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError(f"{d.name}: ещё работает.") from None
+        lock_for_launch(lock, d, resume)
         if resume and not (d / ".state/meta.json").is_file():
             raise ValueError("Сохранённого контекста нет. Запустите агента под новым именем.")
         (d / "stop").unlink(missing_ok=True)
@@ -209,7 +228,7 @@ def watch(agent, d, fd, journal, parent, job):
     while True:
         if getattr(agent, '_fh_routed', False) and time.monotonic() >= check:
             import auto_chat
-            auto_chat.pulse(parent)
+            if auto_chat.supported(agent.cfg): auto_chat.pulse(parent)
             check = time.monotonic() + 1
         owner_gone = poll.poll(300)
         if (owner_gone and getattr(agent, '_fh_waiting', False)
@@ -317,6 +336,12 @@ def worker(d, fd, resume, effort):
     from freehand.runtime.agent import Agent, Cancelled
 
     parent = Path(os.environ["FH_PARENT_CHAT"])
+    if parent.parent != Path.home() / '.freehand-shared/sessions':
+        controls = runpy.run_path(str(Path.home() / ".local/bin/fh-profile"))
+        slot = int(os.environ["FH_SLOT"])
+        if not controls["is_enabled"](slot):
+            return "error", "Профиль отключён в Freehand Studio."
+        controls["install_runtime_guard"](slot)
     job = read(d / 'job.json')
     cfg = read(d / 'config.json') if resume else parent_config(parent)
     cwd = Path(cfg["workdir"])
@@ -330,7 +355,8 @@ def worker(d, fd, resume, effort):
         select_model(cfg, job.get('requested_model'), effort,parent)
         (d / "prompt.md").write_bytes(session.PROMPT.read_bytes())
         write(d / "config.json", cfg)
-    problem = session.credentials_problem(cfg)
+    from helper_choice import parked
+    problem = None if parked(cfg,parent) else session.credentials_problem(cfg)
     if problem:
         return "error", problem
     task = sys.stdin.read()

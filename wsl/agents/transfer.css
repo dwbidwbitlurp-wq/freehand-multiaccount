@@ -95,3 +95,25 @@ dialog.fh-off-confirm{width:min(380px,calc(100vw - 28px));padding:20px}
 .fh-cycle .fh-now{border-radius:10px;font-size:12px;padding:5px 10px;min-height:30px;background:var(--hover);color:var(--ink)}
 .fh-cycle .fh-now:enabled:hover{box-shadow:inset 0 0 0 1px var(--hair)}
 .fh-cycle .fh-now:disabled{opacity:.65;cursor:default}
+
+/* Compact Auto card; advanced ordering and quota controls remain available. */
+.fh-auto-card{margin-top:16px;padding:14px;border:1px solid var(--hair);border-radius:15px;background:var(--fill)}
+.fh-auto-card[data-mode=auto]{border-color:color-mix(in srgb,var(--accent) 42%,var(--hair));background:color-mix(in srgb,var(--accent) 7%,var(--raised))}
+.fh-auto-cardhead{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
+.fh-auto-cardhead>div{flex:1;min-width:110px}
+.fh-auto-symbol{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:12px;background:var(--raised);color:var(--muted);border:1px solid var(--hair);transition:background .2s,color .2s}
+.fh-auto-symbol svg{width:21px;height:21px}
+.fh-auto-card[data-mode=auto] .fh-auto-symbol{color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--raised));animation:fh-auto-enter .4s ease-out}
+@keyframes fh-auto-enter{from{transform:scale(.88);opacity:.65}to{transform:scale(1);opacity:1}}
+.fh-auto-cardtitle{font-size:15px;color:var(--ink);line-height:1.3}
+.fh-auto-cardinfo,.fh-auto-consent{font-size:12px;color:var(--soft);line-height:1.45;margin:3px 0 0}
+.fh-auto-consent{margin-top:13px}
+.fh-auto-scope{font-size:11px;background:var(--raised);color:var(--soft);border:1px solid var(--hair);border-radius:20px;padding:5px 8px;white-space:nowrap}
+.fh-route-advanced{margin-top:12px;border:1px solid var(--hair);border-radius:12px;padding:0 12px}
+.fh-route-advanced>summary{font-size:13px;font-weight:550;cursor:pointer;color:var(--ink);padding:12px 0}
+.fh-route-advanced[open]{padding-bottom:12px}
+.fh-route-advanced .fh-route-queue{min-height:40px}
+.fh-route-actions .fh-inherit{font-size:12px;color:var(--soft)}
+.fh-auto-card .fh-now{margin-top:10px;min-height:32px;font-size:12px}
+@media(max-width:470px){.fh-auto-card{padding:11px}.fh-auto-cardhead{gap:8px}.fh-auto-scope{font-size:10px;padding:3px 6px}.fh-route-advanced{padding-inline:8px}}
+@media(prefers-reduced-motion:reduce),(forced-colors:active){.fh-auto-symbol,.fh-auto-card[data-mode=auto] .fh-auto-symbol{animation:none;transition:none}}

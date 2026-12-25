@@ -9,6 +9,9 @@ if [ -f "$CONFIG_FILE" ]; then
 fi
 
 SLOT="${FH_SLOT:-1}"
+if [ "${FH_MANAGEMENT_BROWSER:-}" != 1 ]; then
+    "$HOME/.local/bin/fh-profile" check "$SLOT" || exit $?
+fi
 BROWSER_BIN="${FH_BROWSER_LINUX:-}"
 USER_DATA_WIN="${FH_CHROME_USER_DATA_WIN:-}"
 

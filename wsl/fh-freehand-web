@@ -103,6 +103,9 @@ def main():
     folder = Path.home() / f".freehand-{slot}"
     if not 1 <= slot <= 500 or str(folder) != os.environ.get("FREEHAND_HOME"):
         sys.exit("Invalid FH Menu slot")
+    controls = runpy.run_path(str(Path(__file__).with_name("fh-profile")))
+    if not controls["is_enabled"](slot):
+        return 77
     pipe = folder / ".menu-reopen"
     sid = os.environ.pop('FH_OPEN_CHAT', '')
     if sid and (not CHAT.fullmatch(sid) or os.getenv('FH_CHAT_MODE') != 'Shared'
@@ -113,6 +116,13 @@ def main():
     extension = None
     if os.environ.get("FH_CHAT_MODE") in ("Shared", "Agents"):
         extension = Path.home() / ".local/share/fh-agents/freehand-web.py"
+    controls["install_runtime_guard"](slot)
+    if sys.argv[1:2] == ["--fh-cli"]:
+        del sys.argv[1]
+        if extension:
+            runpy.run_path(str(extension), run_name="__main__")
+        from freehand import cli
+        return cli.main()
     if sys.argv[1:2] == ["web"]:
         studio = Path.home() / ".local/share/fh-studio/studio.py"
         if studio.is_file():
