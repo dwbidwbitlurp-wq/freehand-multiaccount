@@ -51,6 +51,11 @@ function fhStatus(a){
   pill.dataset.state=a.status;
   return pill;
 }
+function fhRound(a){
+  const tag=el('span','fh-round',`Раунд ${a.rounds}`);
+  tag.title='Повторный запуск этого агента (контекст прошлых раундов сохранён)';
+  return tag;
+}
 function fhJobKey(a){return `${a.slot}:${a.legacy}:${a.name}:${a.started}`;}
 function fhMeta(a){
   const line=el('div','fh-params');
@@ -109,7 +114,7 @@ function fhJobRow(a,sid,mini=false){
   const btn=fhButton(mini?'fh-mini-row':'fh-report','',()=>fhReport(sid,a));
   btn.dataset.key=fhJobKey(a);
   const row=el('span','fh-line');
-  row.append(fhTitle(a),fhStatus(a),fhAgentTime(a));
+  row.append(fhTitle(a),...(a.rounds>1?[fhRound(a)]:[]),fhStatus(a),fhAgentTime(a));
   const task=el('span','fh-mini-task',a.status==='running'&&a.step?a.step:a.task);
   task.title=a.task;
   btn.append(fhFlower(a),row,task);
@@ -138,8 +143,25 @@ const fhReport=guard(async(sid,a)=>{
       body.append(el('h3','','Последние шаги'),steps);
     }
     if(data.reply)body.append(el('h3','','Ответ'),el('p','',data.reply));
+    if(Array.isArray(data.history)&&data.history.length){
+      const past=el('details','fh-rounds'),sum=el('summary');
+      sum.append(icon('chev'),el('span','',`Прошлые раунды (${data.history.length})`));
+      past.append(sum);
+      for(const item of [...data.history].reverse()){
+        const entry=el('section','fh-round-item');
+        const head=el('div','fh-line');
+        head.append(el('strong','fh-round-title',`Раунд ${item.round}`),fhStatus(item),...(item.started>0?[fhAgentTime(item)]:[]));
+        entry.append(head);
+        if(item.started>0){const meta=el('div','fh-params');meta.append(fhStarted(item));entry.append(meta);}
+        if(item.task)entry.append(el('h4','','Задача'),el('p','',item.task));
+        if(item.reply)entry.append(el('h4','','Ответ'),el('p','',item.reply));
+        past.append(entry);
+      }
+      body.append(past);
+    }
     const row=el('div','row');row.append(fhButton('btn ink','Закрыть',()=>done(null)));
-    const title=el('div','fh-line');title.append(fhTitle(a),fhStatus(a));
+    const rounds=Math.max(a.rounds||1,data.rounds||1);
+    const title=el('div','fh-line');title.append(fhTitle(a),...(rounds>1?[fhRound({...a,rounds})]:[]),fhStatus(a));
     box.setAttribute('aria-label',`Отчёт агента ${a.name}`);
     const params=fhMeta(a);params.append(fhStarted(a));box.append(title,params,body,row);
   }, 'fh-agent-dialog');

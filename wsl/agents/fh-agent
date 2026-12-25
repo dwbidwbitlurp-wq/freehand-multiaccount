@@ -62,7 +62,7 @@ def directory(root, name):
 
 
 def status(d):
-    if any((d / f).is_symlink() for f in ('job.json', 'job.lock', 'activity.json', '.state', '.state/meta.json')):
+    if any((d / f).is_symlink() for f in ('job.json', 'job.lock', 'activity.json', 'rounds.json', '.state', '.state/meta.json')):
         raise ValueError('Перенаправленные данные помощника.')
     if not (d / "job.json").is_file():
         raise ValueError("Агент не найден в этом чате: " + d.name)
@@ -170,6 +170,45 @@ def lock_for_launch(lock, d, resume):
             raise ValueError(f"{d.name}: ещё работает.") from None
 
 
+def _archive_round(d, prev, round_no):
+    path = d / "rounds.json"
+    if path.is_symlink():
+        raise ValueError("Перенаправленные данные помощника.")
+    items = []
+    if path.is_file():
+        if path.resolve() != path:
+            raise ValueError("Перенаправленные данные помощника.")
+        try:
+            loaded = read(path)
+            if isinstance(loaded, list):
+                items = [x for x in loaded if isinstance(x, dict)]
+        except (OSError, ValueError):
+            items = []
+    req = d / "request.txt"
+    prev_task = (
+        req.read_text(encoding="utf-8", errors="replace")
+        if req.is_file() and not req.is_symlink()
+        else str(prev.get("title") or "")
+    )
+    prev_state = str(prev.get("state") or "done")
+    prev_reply = str(prev.get("reply") or "")
+    if prev_state == RUNNING:
+        prev_state = "error"
+        if not prev_reply:
+            prev_reply = "Исполнитель завершился без ответа."
+    entry = {
+        "round": round_no,
+        "title": str(prev.get("title") or ""),
+        "task": prev_task,
+        "state": prev_state,
+        "started": prev.get("started") if isinstance(prev.get("started"), (int, float)) else 0,
+        "ended": prev.get("ended") if isinstance(prev.get("ended"), (int, float)) else None,
+        "reply": prev_reply,
+    }
+    items.append(entry)
+    write(path, items[-50:])
+
+
 def launch(d, cmd, task, effort, model):
     if not task.strip():
         raise ValueError("Задача не может быть пустой.")
@@ -193,8 +232,24 @@ def launch(d, cmd, task, effort, model):
             lock_for_launch(lock, d, resume)
             if resume and not (d / ".state/meta.json").is_file():
                 raise ValueError("Сохранённого контекста нет. Запустите агента под новым именем.")
+            round_no = 1
+            if resume:
+                prev = read(d / "job.json")
+                prev_round = prev.get("round")
+                if type(prev_round) is not int or prev_round < 1:
+                    prev_round = 1
+                    rp = d / "rounds.json"
+                    if rp.is_file() and not rp.is_symlink() and rp.resolve() == rp:
+                        try:
+                            loaded = read(rp)
+                            if isinstance(loaded, list):
+                                prev_round = len(loaded) + 1
+                        except (OSError, ValueError):
+                            pass
+                _archive_round(d, prev, prev_round)
+                round_no = prev_round + 1
             (d / "stop").unlink(missing_ok=True)
-            job = dict(state=RUNNING, started=time.time(), title=" ".join(task.split())[:88])
+            job = dict(state=RUNNING, started=time.time(), title=" ".join(task.split())[:88], round=round_no)
             if model:
                 job['requested_model'] = model
             parent = Path(os.environ['FREEHAND_SESSION'])
@@ -451,7 +506,9 @@ def show(d, job, answer=False):
         info = {}
     elapsed = max(0, int(job.get("ended", time.time()) - job["started"]))
     meter = f"{info.get('input_tokens', 0)} in / {info.get('output_tokens', 0)} out" if info else ""
-    line = f"{d.name} [{job['state']}] {elapsed}s {meter} — {job['title']}"
+    rnd = job.get("round")
+    rtag = f" · раунд {rnd}" if type(rnd) is int and rnd > 1 else ""
+    line = f"{d.name} [{job['state']}] {elapsed}s {meter}{rtag} — {job['title']}"
     try:
         live = read(d / 'activity.json')
         if live.get('model'):
@@ -517,7 +574,8 @@ def main():
         rows = agents(chat.name)['agents']
         for a in rows:
             tag = 'архив' if a['legacy'] else f"--slot {a['slot']}"
-            print(f"{tag} {a['name']} [{a['status']}] {a['model']} — {a['task']}")
+            rtag = f" · раунд {a['rounds']}" if a.get('rounds', 1) > 1 else ''
+            print(f"{tag} {a['name']} [{a['status']}] {a['model']}{rtag} — {a['task']}")
         if not rows:
             print('В этом чате ещё нет агентов.')
         return 0

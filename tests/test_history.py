@@ -93,6 +93,64 @@ def run(base):
     assert len(replay(c,1100)) == 500
     print('PASS: last shared history only; 1,000 live events delivered; gaps reload, recent deltas replay.')
 
+    # Batched JSON response encoding must match native json.dumps byte-for-byte.
+    from freehand import server, session
+    sent = []
+    class FakeHandler:
+        def reply(self, status, body, mime):
+            sent.append((status, body, mime))
+        def json(self, payload, status=200):
+            self.reply(status, json.dumps(payload, ensure_ascii=False).encode('utf-8'), 'application/json; charset=utf-8')
+    fast_history.limit_history_response(FakeHandler)
+    fast_history.limit_history_response(FakeHandler)
+    big_payload = {
+        'state': {'id': '20261225-000000-abcdef', 'busy': False},
+        'history': [{'type': 'text', 'delta': f'строка {i} "q" \\n'} for i in range(150)],
+        'extra': True,
+    }
+    expected_bytes = json.dumps(big_payload, ensure_ascii=False).encode('utf-8')
+    FakeHandler().json(big_payload, 200)
+    assert sent[-1] == (200, expected_bytes, 'application/json; charset=utf-8')
+    small_payload = {'state': {'id': 'x'}, 'history': [{'type': 'text', 'delta': 'ok'}]}
+    FakeHandler().json(small_payload, 201)
+    assert sent[-1] == (201, json.dumps(small_payload, ensure_ascii=False).encode('utf-8'), 'application/json; charset=utf-8')
+
+    # Sidebar title cache and streaming search must match native Hub.search.
+    work = base / 'proj'
+    work.mkdir()
+    s1 = session.create(work, interactive=True, web=True)
+    (s1 / '.state').mkdir(exist_ok=True)
+    (s1 / '.state/meta.json').write_text(json.dumps({'turn': 1, 'status': 'idle'}), encoding='utf-8')
+    (s1 / 'transcript.json').write_text(json.dumps({'items': [{'role': 'user', 'content': 'Первая тема'}]}), encoding='utf-8')
+    (s1 / 'log').mkdir(exist_ok=True)
+    (s1 / 'log/journal.jsonl').write_text(
+        json.dumps({'kind': 'user', 'text': 'живое сообщение два'}, ensure_ascii=False) + '\n'
+        + json.dumps({'kind': 'user', 'text': 'секретное слово один'}, ensure_ascii=False) + '\n'
+        + json.dumps({'kind': 'rewind', 'users': 1}) + '\n',
+        encoding='utf-8',
+    )
+    hub = server.Hub(work)
+    native_hit = hub.search('живое')
+    native_miss = hub.search('секретное')
+    fast_history.optimize_sidebar(server)
+    fast_history.optimize_sidebar(server)
+    assert session.first_user_text(s1) == 'Первая тема'
+    assert session.first_user_text(s1) == 'Первая тема'
+    assert hub.search('живое') == native_hit and len(native_hit) == 1
+    assert hub.search('секретное') == native_miss == []
+    tmp_t = s1 / '.transcript.new'
+    tmp_t.write_text(json.dumps({'items': [{'role': 'user', 'content': 'Новая тема'}]}), encoding='utf-8')
+    tmp_t.replace(s1 / 'transcript.json')
+    assert session.first_user_text(s1) == 'Новая тема'
+    assert hub.search('живое')[0]['title'] == 'Новая тема'
+
+    # Renderer patch including scoped tick() and visibility-aware fhClock().
+    fast_history.install()
+    fast_history.install()
+    patched_js = server.STATIC['/app.js'][0].decode('utf-8')
+    assert 'function fhClock()' in patched_js and "last?.matches('.turn.live')" in patched_js
+    print('PASS: batched history JSON, cached sidebar titles, streaming search, scoped tick/fhClock.')
+
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='fh-read-test-') as tmp:

@@ -311,6 +311,8 @@ def web(pending, common):
     from freehand import export
 
     fast_history.optimize_reader(export)
+    fast_history.optimize_sidebar(server)
+    fast_history.limit_history_response(server.Handler)
     fast_history.limit_replay(control.Controller)
     try:
         fast_history.install()

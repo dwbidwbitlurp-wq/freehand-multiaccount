@@ -267,7 +267,30 @@ with agent._session_lock():
     assert len(seen)==count and agent.cfg['model']=='mock1'
     print('PASS helper catalog, override, resume, reported snapshot, no reported model and no silent fallback')
     assert "INITIAL_REPLY" in run(cmd, "run", "again", "FIRST_PROBE")
-    assert "history:True" in run(cmd, "ask", "again", "FOLLOW_PROBE")
+    ask2 = run(cmd, "ask", "again", "FOLLOW_PROBE")
+    assert "history:True" in ask2 and "раунд 2" in ask2, ask2
+    ask3 = run(cmd, "ask", "again", "FOLLOW_PROBE_3")
+    assert "раунд 3" in ask3, ask3
+    # Verify round history archiving and symlink rejection
+    again_dir = d / "agents/again"
+    archived = json.loads((again_dir / "rounds.json").read_text(encoding="utf-8"))
+    assert len(archived) == 2 and [x["round"] for x in archived] == [1, 2], archived
+    assert "FIRST_PROBE" in archived[0]["task"] and "INITIAL_REPLY" in archived[0]["reply"]
+    assert "FOLLOW_PROBE" in archived[1]["task"] and "history:True" in archived[1]["reply"]
+    # Crashed prior running state archived as error, never stuck as running
+    j_crash = json.loads((again_dir / "job.json").read_text(encoding="utf-8"))
+    j_crash["state"] = "running"
+    j_crash["reply"] = ""
+    (again_dir / "job.json").write_text(json.dumps(j_crash), encoding="utf-8")
+    ask4 = run(cmd, "ask", "again", "AFTER_CRASH")
+    assert "раунд 4" in ask4, ask4
+    archived4 = json.loads((again_dir / "rounds.json").read_text(encoding="utf-8"))
+    assert len(archived4) == 3 and archived4[-1]["round"] == 3 and archived4[-1]["state"] == "error", archived4[-1]
+    # Symlinked rounds.json must be rejected
+    bad_rounds = d / "agents/one/rounds.json"
+    bad_rounds.symlink_to(again_dir / "rounds.json")
+    run(cmd, "ask", "one", "SYMLINK_TEST", ok=False)
+    bad_rounds.unlink()
     run(cmd, "start", "slow", "SLEEP_PROBE")
     time.sleep(1)
     assert "stopped" in run(cmd, "stop", "slow")
@@ -298,6 +321,14 @@ assert c.agent.prompt.count(HINT) == 1 and len(c.agent.tools) == 1
 assert not (s / "config.json").exists()
 assert (View(s) / "config.json") == settings(1, s.name)
 assert len(agents(s.name)["agents"]) == 8
+again_panel = next(a for a in agents(s.name)["agents"] if a["name"] == "again")
+assert again_panel["rounds"] == 4, again_panel
+again_res = agents(s.name, "result", "again", 1, legacy=True)
+assert again_res["rounds"] == 4 and len(again_res["history"]) == 3, again_res
+assert again_res["history"][0]["round"] == 1 and "INITIAL_REPLY" in again_res["history"][0]["reply"]
+assert again_res["history"][2]["status"] == "error"
+one_panel = next(a for a in agents(s.name)["agents"] if a["name"] == "one")
+assert one_panel["rounds"] == 1 and agents(s.name, "result", "one", 1, legacy=True)["history"] == []
 assert (d / "transcript.json").read_bytes() == source
 assert migrate() == []
 # Timestamp changes in the legacy window must not spawn another chat.

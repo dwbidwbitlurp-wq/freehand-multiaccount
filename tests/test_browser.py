@@ -160,9 +160,26 @@ with (
                 "ended": time.time(),
                 "state": "done",
                 "reply": "CHECK_RESULT",
+                **({} if preview else {"round": 2}),
             }
         )
     )
+    if not preview:
+        (jobs / "rounds.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "round": 1,
+                        "title": "ROUND_ONE_TITLE",
+                        "task": "ROUND_ONE_TASK",
+                        "state": "done",
+                        "started": time.time() - 95,
+                        "ended": time.time() - 35,
+                        "reply": "ROUND_ONE_REPLY",
+                    }
+                ]
+            )
+        )
     (jobs / "activity.json").write_text(
         json.dumps({"model": "mock-model", "reported_model":"mock-snapshot", "effort": "xhigh", "events": ["PUBLIC_STEP"]})
     )
@@ -336,6 +353,7 @@ window.addEventListener('load',async()=>{
   }
   else if(step===9 && q('.fh-job .fh-report')){
     if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1 || !q('.fh-job .fh-flower') ||
+        q('.fh-job .fh-round')?.textContent!=='Раунд 2' ||
         q('.fh-job .fh-model').textContent!=='API: mock-snapshot' || !q('.fh-job .fh-model').title.includes('mock-model') || q('.fh-job .fh-effort').textContent!=='Extra High')return;
     if(!q('.fh-job time.fh-started')?.dateTime)throw Error('missing launch time in drawer');
     const summary=q('.fh-job summary');summary.click();summary.focus();
@@ -465,6 +483,10 @@ window.addEventListener('load',async()=>{
   }else if(step===202 && q('.fh-model-select')?.value==='mock-alias'){
     q('.fh-agent-dialog .btn').click();q('.fh-job .fh-report').click();step=10;
   } else if (step===10 && q('.fh-output')?.textContent.includes('CHECK_RESULT') &&
+      q('.fh-agent-dialog .fh-round')?.textContent==='Раунд 2' &&
+      q('.fh-rounds summary')?.textContent.includes('Прошлые раунды (1)') &&
+      q('.fh-round-item')?.textContent.includes('ROUND_ONE_TASK') &&
+      q('.fh-round-item')?.textContent.includes('ROUND_ONE_REPLY') &&
       q('.fh-output')?.textContent.includes('PUBLIC_STEP') && q('.fh-output').textContent.includes('mock-model') && q('.fh-output').textContent.includes('mock-snapshot') && q('.fh-effort')?.title.includes('xhigh') && q('.fh-effort').textContent.includes('Extra High') &&
       q('.fh-job')?.textContent.includes('Профиль #1')){
     q('.fh-agent-dialog .btn').click();

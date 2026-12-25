@@ -51,13 +51,48 @@ def agents(sid, action="list", name=None, owner=None, legacy=False):
                             job = read(f)
                             if job["state"] == "running":
                                 job.update(state="error", reply="Исполнитель завершился без ответа.")
+                rounds = job.get("round")
+                rounds = rounds if type(rounds) is int and rounds >= 1 else 1
                 if action == "result":
                     request = jdir / "request.txt"
+                    history = []
+                    rounds_file = jdir / "rounds.json"
+                    if (
+                        rounds_file.is_file()
+                        and not rounds_file.is_symlink()
+                        and rounds_file.resolve() == rounds_file
+                    ):
+                        try:
+                            raw = read(rounds_file)
+                            if isinstance(raw, list):
+                                for item in raw:
+                                    if not isinstance(item, dict):
+                                        continue
+                                    started = item.get("started")
+                                    ended = item.get("ended")
+                                    st = started if isinstance(started, (int, float)) else 0
+                                    en = ended if isinstance(ended, (int, float)) else None
+                                    rno = item.get("round")
+                                    history.append(
+                                        {
+                                            "round": rno if type(rno) is int and rno >= 1 else len(history) + 1,
+                                            "title": str(item.get("title") or ""),
+                                            "task": str(item.get("task") or item.get("title") or ""),
+                                            "status": str(item.get("state") or "done"),
+                                            "started": st,
+                                            "seconds": max(0, int(en - st)) if (en is not None and st > 0) else 0,
+                                            "reply": str(item.get("reply") or ""),
+                                        }
+                                    )
+                        except (OSError, ValueError):
+                            history = []
                     return {
                         "reply": str(job.get("reply") or ""),
                         "task": request.read_text(encoding="utf-8")
                         if request.is_file() and not request.is_symlink()
                         else job["title"],
+                        "rounds": max(rounds, len(history) + 1),
+                        "history": history,
                     }
                 if action == "stop":
                     if n != current or past:
@@ -79,6 +114,7 @@ def agents(sid, action="list", name=None, owner=None, legacy=False):
                         "local": n == current and not past,
                         "task": job["title"],
                         "status": job["state"],
+                        "rounds": rounds,
                         "model": model,
                         "api_slot": live.get('api_slot'),
                         "request_model": live.get('model'),
