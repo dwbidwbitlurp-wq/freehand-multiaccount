@@ -1053,10 +1053,27 @@ def run(home):
             assert not getattr(a,'_fh_waiting',False) and not ac.load(c).get('service_pause')
     from freehand.runtime.agent import USAGE_LIMIT_CODE
     plan_body=json.dumps({'type':'error','error':{'code':USAGE_LIMIT_CODE,'type':'invalid_request_error'}})
-    reconnect_case(0xefa0,StreamFailure(USAGE_LIMIT_CODE,plan_body,720),720)
-    reconnect_case(0xefa2,HTTPStatusError(429,plan_body),300)
-    reconnect_case(0xefa4,StreamFailure(USAGE_LIMIT_CODE,plan_body),partial=True)
-    reconnect_case(0xefa6,StreamFailure(USAGE_LIMIT_CODE,plan_body),enabled=False)
+    for idx, exc in enumerate((
+        StreamFailure(USAGE_LIMIT_CODE,plan_body,720),
+        HTTPStatusError(429,plan_body),
+    )):
+        plan_chat=make(0xefa0+idx*2)
+        loop(plan_chat,5,(3,4))
+        plan_agent=fake_agent(plan_chat,0xefa1+idx*2)
+        plan_agent.cfg.update(stream_max_retries=0,unbounded_connection_retries=False)
+        plan_agent.save_transcript()
+        sent=[]
+        def dispatch_plan(token,kind,exc=exc):
+            sent.append(token)
+            if len(sent)==1:
+                raise exc
+            return {'model':'ok'}
+        plan_agent._send_request=dispatch_plan
+        assert plan_agent.call_model()['model']=='ok'
+        assert sent==['demo_3','demo_4'],sent
+        plan_state=ac.load(plan_chat)
+        assert not plan_state.get('service_pause') and plan_state['current']==4 and '3' in plan_state.get('holds',{})
+    assert not ac._paused({'service_pause':{'slot':3,'plan_limit':True,'until':time.time()+3600}})
     reconnect_case(0xeee0,StreamInterrupted())
     reconnect_case(0xeee2,urllib.error.URLError(socket.gaierror(-3,'temporary DNS failure')))
     reconnect_case(0xeee4,urllib.error.URLError(ConnectionRefusedError()))
