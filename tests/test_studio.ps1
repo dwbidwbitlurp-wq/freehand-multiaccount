@@ -376,6 +376,23 @@ try {
     $row = New-StudioRow $item
     if ($row.Five.Percent -ne '0%' -or $row.Message -or (Test-CanLinkLimits $item)) {throw 'Zero is not a ban or logout'}
 
+    & {
+        function Test-Busy {return $false}
+        function Confirm-Studio($question){$script:toggleText=$question;return $script:approveToggle}
+        function Invoke-StudioWork($action,$change){$script:toggleWork=$change}
+        $stub=[pscustomobject]@{CanToggle=$true;Source=[pscustomobject]@{Slot=7;Email='demo7@example.com';Disabled=$false;ResetStamp='1-2-3-4'}}
+        $script:approveToggle=$false
+        Request-ProfileToggle $stub
+        if($script:toggleWork -or $script:toggleText -notmatch '#7 · demo7@example.com' -or $script:toggleText -notmatch 'Ждать сброса'){throw 'Disable prompt/cancel'}
+        $script:approveToggle=$true
+        Request-ProfileToggle $stub
+        if($script:toggleWork.Slot -ne 7 -or $script:toggleWork.Enabled -or $script:toggleWork.Stamp -ne '1-2-3-4'){throw 'Disable wrong slot'}
+        $script:toggleText='';$stub.Source.Disabled=$true
+        Request-ProfileToggle $stub
+        if(!$script:toggleWork.Enabled -or $script:toggleText){throw 'Enable should not prompt'}
+        $script:focusId=$null
+        Write-Output 'OK: disable confirmation, cancel and one-click enable'
+    }
     # '+' only uses unconfigured slots; recheck on the worker and never open a changed profile.
     function Confirm-Studio($question) {return $script:confirmAdd}
     function Finish-TestWork {
