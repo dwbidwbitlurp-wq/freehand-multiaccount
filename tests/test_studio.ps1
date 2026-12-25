@@ -19,7 +19,7 @@ try {
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'freehand-manager.ps1'),[ref]$tokens,[ref]$errors)
     $safe = $ast.EndBlock.Statements | Where-Object {
         $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $_.Name -in 'Test-QuotaDisplayStale','Format-LimitsSummary','Format-WindowLabel','Format-ResetLeft','Update-ProfileWindows','Has-LinkedLimits','Test-LimitsDue','Receive-BackgroundLimits','Test-SlotAvailable','Test-EmptySlot','Test-CanLinkLimits','Get-NextReadySlot'
+        $_.Name -in 'Test-QuotaDisplayStale','Format-LimitsSummary','Format-WindowLabel','Format-ResetLeft','Update-ProfileWindows','Has-LinkedLimits','Test-LimitsDue','Receive-BackgroundLimits','Test-SlotAvailable','Test-EmptySlot','Test-CanLinkLimits','Get-NextReadySlot','Get-AnyLaunchSlot'
     }
     $mock = @'
 param($ConfigPath,[switch]$LibraryOnly)
@@ -370,6 +370,11 @@ try {
     if (!$pending.AsyncWaitHandle.WaitOne(5000)) { throw 'Launch timeout' }
     Complete-StudioWork
     if ($ui.Note.Text -ne 'mock 4 smart') { throw 'Quick' }
+    if ($ui.QuickAny.Visibility -ne 'Visible') { throw 'QuickAny hidden on Profiles tab' }
+    Invoke-QuickAny
+    if (!$pending.AsyncWaitHandle.WaitOne(5000)) { throw 'QuickAny launch timeout' }
+    Complete-StudioWork
+    if ($ui.Note.Text -notmatch '^mock \d+ smart$') { throw "QuickAny: $($ui.Note.Text)" }
 
     $labels = @{banned='заблокирован'; suspended='приостановлено'; deactivated='деактивирован'; subscription_expired='подписки истёк';
         denied='Нет доступа'; throttled='пауза'; error='временно недоступны'; signed_out='повторный вход'; unlinked='не подключены'}

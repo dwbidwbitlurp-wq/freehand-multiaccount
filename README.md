@@ -112,6 +112,8 @@ Studio supports English and Russian. Both interfaces use the same profiles and s
 
 **Quick Start**, `Enter`, `N` and `fh-next` select the next signed-in, available profile with fresh data and **strictly more than 10%** in each available 5h and weekly window. Open or launching windows, errors, mismatched emails, stale and unknown limits are skipped. Wait for a running quota check or cancel the pending selection with Esc. Enter a slot number or double-click a row to choose manually.
 
+The **🔀 (Open any enabled profile)** button to the left of **Quick launch** immediately opens any active signed-in profile without waiting for >10% quota: profiles with displayed limits come first (proving an active account; >10% first, then any displayed limits), followed by signed-in profiles without linked limits, and finally an already-open profile if all are open (disabled, empty, and banned accounts are skipped). Combined with **Global Auto** (which persists across closing Studio and `wsl --shutdown`), you can open any profile with one click and start writing in a new chat while Auto routes and rotates across your queue automatically.
+
 ![Profile notices on synthetic accounts](docs/en-studio-status.png)
 
 ### Auto and usage statistics in Studio

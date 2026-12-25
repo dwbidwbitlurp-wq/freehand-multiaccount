@@ -440,6 +440,69 @@ function Get-NextReadySlot {
     return $null
 }
 
+function Get-AnyLaunchSlot {
+    param($Slots, [int]$After = 0)
+
+    # Rotate numerically after $After so repeated clicks cycle across profiles.
+    $ordered = @($Slots | Sort-Object { [int]$_.Slot -le $After }, { [int]$_.Slot })
+    $bad = @('banned', 'suspended', 'deactivated', 'subscription_expired', 'mismatch')
+
+    function Test-HasDisplayedLimits($s) {
+        $lim = $s.Limits
+        if (-not $lim -or $lim.state -ne 'ok' -or -not $lim.windows -or -not @($lim.windows).Count) { return $false }
+        $email = ([string]$s.Email).Trim()
+        $other = ([string]$lim.codex_email).Trim()
+        if ($email -and $other -and $email -ne $other) { return $false }
+        return $true
+    }
+
+    function Test-DisplayedOverTen($s) {
+        if (-not (Test-HasDisplayedLimits $s)) { return $false }
+        $ok = $false
+        foreach ($w in $s.Limits.windows) {
+            if ($w.minutes -notin 300, 10080) { continue }
+            try {
+                $rem = [double]$w.remaining_percent
+                $ok = $rem -gt 10 -and $rem -le 100
+                if (-not $ok) { return $false }
+            } catch {
+                return $false
+            }
+        }
+        return $ok
+    }
+
+    # Priority:
+    # 1. Closed, enabled, signed-in with displayed limits > 10%
+    # 2. Closed, enabled, signed-in with any displayed limits (confirms live account)
+    # 3. Closed, enabled, signed-in without linked limits (unlinked/missing/pending/error)
+    # 4. Closed, enabled, signed-in in any other non-banned state
+    # 5. Fallback: already-open enabled signed-in profile in the same priority order
+    foreach ($onlyClosed in @($true, $false)) {
+        $pool = @($ordered | Where-Object {
+            $_.SignedIn -and -not $_.Disabled -and (-not $onlyClosed -or (Test-SlotAvailable $_))
+        })
+        if (-not $pool.Count) { continue }
+
+        $pick = $pool | Where-Object { Test-DisplayedOverTen $_ } | Select-Object -First 1
+        if ($pick) { return $pick }
+
+        $pick = $pool | Where-Object { Test-HasDisplayedLimits $_ } | Select-Object -First 1
+        if ($pick) { return $pick }
+
+        $pick = $pool | Where-Object {
+            -not $_.Limits -or ($_.Limits.state -notin $bad -and $_.Limits.state -in 'unlinked','missing','pending','error')
+        } | Select-Object -First 1
+        if ($pick) { return $pick }
+
+        $pick = $pool | Where-Object {
+            -not $_.Limits -or $_.Limits.state -notin $bad
+        } | Select-Object -First 1
+        if ($pick) { return $pick }
+    }
+    return $null
+}
+
 function Get-SlotsState {
     param(
         [int]$Count = 10,

@@ -150,6 +150,7 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
     <Button DockPanel.Dock="Right" Name="Quick" Height="40" Padding="17,0" Background="{DynamicResource Primary}" Foreground="White" ToolTip="Enter · следующий доступный профиль с остатком больше 10%">
      <StackPanel Orientation="Horizontal"><TextBlock Text="Быстрый запуск"/><TextBlock Text="&#x21B5;" FontFamily="Segoe UI Symbol" Margin="14,0,0,0" Foreground="#DDD8FF"/></StackPanel>
     </Button>
+    <Button DockPanel.Dock="Right" Name="QuickAny" Width="40" Height="40" Padding="0" Margin="0,0,10,0" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" Foreground="{DynamicResource IconText}" FontFamily="Segoe MDL2 Assets" FontSize="16" FontWeight="Normal" Content="&#xE8B1;" ToolTip="Открыть любой активный профиль (сначала с лимитами, иначе без счётчика)" AutomationProperties.Name="Открыть любой активный профиль"/>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
      <Border CornerRadius="10" Background="{DynamicResource Primary}" Width="34" Height="34">
       <Path Data="M0,0 L18,0 15,4 0,4 Z M0,7 L13,7 10,11 0,11 Z M0,14 L8,14 5,18 0,18 Z" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -434,6 +435,9 @@ $script:studioStrings = @{
     'Неполный ответ WSL · показан кэш' = 'Incomplete WSL response · showing cache'
     'Настройки и действия' = 'Settings and actions'
     'Enter · следующий доступный профиль с остатком больше 10%' = 'Enter · next available profile with more than 10% remaining'
+    'Открыть любой активный профиль (сначала с лимитами, иначе без счётчика)' = 'Open any enabled profile (displayed limits first, otherwise without meter)'
+    'Открыть любой активный профиль' = 'Open any enabled profile'
+    'Нет активного профиля с входом. Включите профиль или войдите в аккаунт.' = 'No enabled signed-in profile available. Enable a profile or sign in.'
     'Быстрый запуск' = 'Quick launch'
     'Профили' = 'Profiles'
     'Раздел Профили' = 'Profiles tab'
@@ -1104,6 +1108,18 @@ function Invoke-Quick([switch]$EmptySlot) {
     $script:filter = 'All'; $ui.Search.Clear()
     Open-StudioSlot $item
 }
+function Invoke-QuickAny {
+    if (Test-Busy) { return }
+    [void](Update-ProfileWindows $slots (Get-ProfileWindows))
+    $item = Get-AnyLaunchSlot -Slots $slots -After $last
+    if (!$item) {
+        $ui.Note.Text = (Studio-Text 'Нет активного профиля с входом. Включите профиль или войдите в аккаунт.')
+        return
+    }
+    $script:pendingReady = $false
+    $script:filter = 'All'; $ui.Search.Clear()
+    Open-StudioSlot $item
+}
 function Confirm-Studio($question) {
     return [Windows.MessageBox]::Show($win,$question,'Freehand Studio','YesNo','Warning','No') -eq 'Yes'
 }
@@ -1301,6 +1317,7 @@ function Select-StudioTab([string]$Tab){
     }
     Update-AutoTabInk
     $ui.Quick.Visibility=if($Tab -eq 'profiles'){'Visible'}else{'Collapsed'}
+    $ui.QuickAny.Visibility=if($Tab -eq 'profiles'){'Visible'}else{'Collapsed'}
     if($Tab -eq 'auto' -and (!$script:autoData -or (!$script:autoDirty -and [datetime]::UtcNow -ge $script:autoNext))){Start-StudioFeature auto get}
     if($Tab -eq 'stats' -and !$script:statsData -and !$script:featureJobs.ContainsKey('stats')){Start-StudioFeature stats get}
 }
@@ -1799,6 +1816,7 @@ $ui.Profiles.Add_MouseDoubleClick({
     Open-StudioSlot $container.DataContext.Source
 })
 $ui.Quick.Add_Click({ Invoke-Quick })
+$ui.QuickAny.Add_Click({ Invoke-QuickAny })
 $ui.NewSlot.Add_Click({ Invoke-Quick -EmptySlot })
 $ui.StopAll.Add_Click({ Set-StudioOptions $false; Request-Stop 'all' })
 $ui.Terminal.Add_Click({ Set-StudioOptions $false; Start-StudioConsole })
