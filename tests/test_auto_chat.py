@@ -412,6 +412,106 @@ def run(home):
                  version=ac.load(active)['version'],global_version='stale')))
         print('PASS Studio ranks match runtime; manual order and global revision guard')
 
+        # Actual Studio / web contract: selected accounts with no Codex
+        # link are distinct from an unusable login or a rejected API call.
+        def unlinked_regression():
+            from freehand import control
+            marker=config/'config.env'
+            original=marker.read_bytes()
+            prior=pref._config().read_bytes()
+            marker.write_text('FH_SLOT_COUNT=8\n')
+            for n in (7,8):
+                d=ac.slot_home(n); d.mkdir()
+                ac.atomic(d/'auth.json',{'active':'test','accounts':{'test':dict(
+                    subject=str(n),email=f'user{n}@example.com',refresh_token='dummy',
+                    access_token=f'demo_{n}',expires_at=time.time()+90000)}})
+            cache(3,86,week=1)
+            queue=[checked(n) for n in (3,7,8)]
+            snapshot=lambda:pref.cli(['snapshot'],{})
+            def row(chat):return next(r for r in snapshot()['Chats'] if r['id']==chat.name)
+            def web(chat):return ac.options(chat,cfg,{'action':'get'})
+            def local(chat,interval):
+                row0=row(chat)
+                return pref.cli(['chat-set',chat.name],dict(mode='auto',order=queue,
+                    version=row0['version'],global_version=row0['global_version'],interval=interval))
+            scoped, inherited, parked, stopped, empty=(make(0xc00+n) for n in range(5))
+            update(enabled=False,order=queue,interval=10,all_profiles=False)
+            local(scoped,5)
+            assert web(scoped)['source']=='chat' and web(scoped)['interval']==5
+            sends=[]
+            def intercept(*args,**kw):
+                sends.append(1);raise AssertionError('Auto settings cannot start model calls')
+            class IdleController(control.Controller):pass
+            ac.install(IdleController)
+            ac.atomic(stopped/'.state/workbench.json',{'outcome':'interrupted'})
+            with patch.object(Agent,'_send_request',intercept), patch.object(ac,'refresh',return_value=None):
+                for chat in (empty, stopped):
+                    ctl=IdleController(chat,home);ctl.listeners.append(lambda ev:None)
+                    if chat==stopped:
+                        ctl.agent.items=[{'type':'message','role':'user','content':'Already stopped'}]
+                        ctl.agent.journal('interrupt')
+                        ctl.agent.save_transcript()
+                    before=ctl.agent.items.copy()
+                    for enabled in (False,True,False,True):
+                        update(enabled=enabled,order=queue,interval=10,all_profiles=False)
+                        ctl._fh_next_tick=0;ctl._journal_size()
+                        assert ctl.state()['fh_auto']['mode']==('auto' if enabled else 'off')
+                        assert ctl.agent.items==before and not ctl.busy and not ctl.worker
+                        assert not ctl.queued and not ctl.waiting and not ctl.deferred and not sends
+                    ctl.listeners.clear()
+            assert web(scoped)['interval']==5 and web(scoped)['current']==7
+            info=web(inherited)
+            assert info['interval']==10 and info['source']=='global' and info['current']==7
+            assert [r['n'] for r in info['rows'] if r['ready'] and r['selected']]==[7,8]
+            assert all(r['ready'] for r in snapshot()['Global']['rows'] if r['n'] in (7,8))
+            # Saving via the web overrides only that chat; Studio sees it.
+            result=ac.options(inherited,cfg,dict(action='save',mode='auto',verified_only=True,
+                order=[checked(3),checked(8)],primary=checked(7),expected_current=7,
+                priority='manual',interval=5,version=info['version']))
+            assert row(inherited)['interval']==5 and row(inherited)['source']=='chat'
+            assert snapshot()['Global']['interval']==10
+            ac.options(inherited,cfg,dict(action='inherit',version=result['version']))
+            assert row(inherited)['source']=='global' and row(inherited)['interval']==10
+            # Reproduce the old saved snapshot: no holds or attempts at all,
+            # but a scheduled poll five minutes away. The next real request
+            # must not wait, nor should reading the settings send anything.
+            local(parked,5)
+            with ac.edit(parked) as st:
+                st.update(current=None,reason='waiting',waiting_since=time.time(),next_check=time.time()+299)
+            assert web(parked)['current'] is None and not sends
+            agent=fake_agent(parked,0xc0a);trace=[]
+            def send(token,kind):
+                trace.append(token)
+                body=Responses().body(agent,True)['input']
+                assert sum(r.get('call_id')=='tool1' for r in body)==2
+                if token=='demo_7':
+                    raise HTTPStatusError(429,'{"error":{"code":"usage_limit_reached"}}')
+                assert token=='demo_8'
+                return {'model':'server-snapshot','output':[]}
+            agent._send_request=send
+            ticks=[]
+            def scan(chat,st):
+                ticks.append(1)
+                assert trace==['demo_7'] and len(ticks)==1 and st['next_check']<=time.time()
+                ac._scan(chat,st)
+            agent._sleep=lambda *_:None
+            with patch.object(ac,'schedule_scan',scan),patch.object(ac,'refresh',lambda n,key:None):
+                agent.call_model()
+            assert trace==['demo_7','demo_8'] and row(parked)['paused_slots']==[3,7]
+            assert web(parked)['current']==8 and web(scoped)['current']==7
+            with patch.object(ac,'refresh',side_effect=AssertionError('No probes on unlinked slots')):
+                only=make(0xc0b)
+                update(order=queue[1:],interval=5,enabled=True)
+                assert web(only)['current']==7 and not ac.waiting(ac.load(only))
+                single=make(0xc0c);local(single,0)
+                assert web(single)['current']==7 and web(single)['interval']==0
+            # Restore the complete fixture, including the slot discovery high-water mark.
+            pref._config().write_bytes(prior)
+            marker.write_bytes(original)
+            for n in (7,8):shutil.rmtree(ac.slot_home(n))
+            print('PASS Studio + web own/global, 3 low -> 7 no meter -> 8, parked first turn, no idle auto sends')
+        unlinked_regression()
+        for n in (1,2,3,4):cache(n,80)
         def delayed_recovery():
             import subprocess
             import copy

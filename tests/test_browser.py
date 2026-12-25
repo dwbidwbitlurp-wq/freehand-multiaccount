@@ -366,7 +366,8 @@ window.addEventListener('load',async()=>{
     guide.querySelector('summary').click();
     const all=q('#fh-check-all'),cycle=q('#fh-wait-reset');
     if(!all||!all.checked||!cycle||!cycle.checked||q('.fh-interval').disabled||q('.fh-interval').value!=='5')throw Error('wrong defaults');
-    if(q('.fh-sequence').textContent!=='#3 → #4'||q('.fh-waiting').textContent!=='Мало лимита: #6 → #5')throw Error('select all');
+    if(q('.fh-sequence').textContent!=='#3 → #4 → #1'||q('.fh-waiting').textContent!=='Мало лимита: #6 → #5')throw Error('select all');
+    if(!q('.fh-route-line[data-slot="1"] .fh-was').textContent.includes('Без счётчика')||q('.fh-sequence').textContent.includes('#7'))throw Error('unlinked vs signed out');
     all.click();if(q('.fh-interval').disabled||q('.fh-route-actions .ink').disabled)throw Error('cycle without reserves');
     q('.fh-interval').value='10';q('.fh-sort[data-key="five_hour_reset"]').click();
     if(getOrder()!=='4,3,6,5,1,7'||!q('.fh-reset')?.title.includes('Сброс'))throw Error('reset order '+getOrder());
@@ -384,9 +385,9 @@ window.addEventListener('load',async()=>{
     q('.fh-sort[data-key="week"]').click();
     b.click();q('.fh-route-line[data-slot="3"] input').click();q('.fh-route-line[data-slot="4"] input').click();
     q('.fh-route-line[data-slot="3"] button').click();
-    if(getOrder()!=='3,4,5,6,7,1'||q('.fh-sequence').textContent!=='#3 → #4')throw Error('manual order');
+    if(getOrder()!=='3,4,5,6,7,1'||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('manual order');
     q('.fh-route-line[data-slot="4"] input').click();
-    if(q('.fh-sequence').textContent!=='#3')throw Error('unknown last');
+    if(q('.fh-sequence').textContent!=='#3 → #1')throw Error('unknown last');
     all.click();if(!all.checked||!q('.fh-route-line[data-slot="6"] input').checked)throw Error('low-week slot not selected');
     q('.fh-route-actions .ink').click();step++;
   }else if(step===301 && q('#fh-auto').textContent.includes('#2')){
@@ -394,7 +395,7 @@ window.addEventListener('load',async()=>{
   }else if(step===302 && q('dialog[open] .fh-route-line')){
     if(q('.fh-auto-card').dataset.mode!=='auto'||q('.fh-route-advanced').open||q('.fh-route-primary').getBoundingClientRect().height||q('.fh-auto-power').textContent!=='Выключить авто'||!q('.fh-auto-cardinfo').textContent.includes('Проверка каждые 10 мин'))throw Error('confirmed state / compact Auto');
     q('.fh-route-advanced summary').click();
-    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #4')throw Error('auto not saved');
+    if(q('.fh-route-primary').dataset.slot!=='2'||q('.fh-route-line').dataset.slot!=='3'||!q('.fh-route-line input').checked||q('.fh-sequence').textContent!=='#3 → #4 → #1')throw Error('auto not saved');
     if(!q('#fh-wait-reset').checked||q('.fh-interval').value!=='10'||!q('#fh-check-all').checked||!q('.fh-route-line[data-slot="6"] input').checked||!q('.fh-waiting').textContent.includes('#6'))throw Error('all not persisted');
     if(!q('.fh-route-line[data-slot="7"] input').checked)throw Error('failed meter deselected');
     if(!autoPoll)throw Error('no cache reader');

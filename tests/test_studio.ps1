@@ -187,7 +187,7 @@ try {
     Set-AutoData ([pscustomobject]@{
         Global=[pscustomobject]@{enabled=$false;interval=5;priority='auto';all_profiles=$true;version='demo';order=@();rows=@(
             [pscustomobject]@{n=1;key='a';available=$true;selected=$true;status='ok';ready=$true;signal=$true;left=90;five_hour=100;week=90;resets=@{five_hour=$clock+4200;week=$clock+90000}},
-            [pscustomobject]@{n=2;key='b';available=$true;selected=$true;status='unlinked';ready=$false;signal=$false;left=$null},
+            [pscustomobject]@{n=2;key='b';available=$true;selected=$true;status='unlinked';ready=$true;signal=$false;left=$null},
             [pscustomobject]@{n=3;key='c';available=$true;selected=$true;status='ok';ready=$false;signal=$true;left=0;five_hour=0;week=90;resets=@{five_hour=$clock+600;week=$clock+104400}},
             [pscustomobject]@{n=4;key='d';available=$true;selected=$true;status='ok';ready=$false;signal=$true;stale=$true;left=80;five_hour=80;week=92},
             [pscustomobject]@{n=5;key='e';available=$true;selected=$true;status='error';ready=$false;signal=$true;blocked=$true;left=75}
@@ -197,6 +197,7 @@ try {
     Select-StudioTab auto
     if ($ui.AutoPane.Visibility -ne 'Visible' -or $ui.ProfilesPane.Visibility -eq 'Visible' -or $ui.AutoAdvanced.IsExpanded -or !$ui.AutoAll.IsChecked -or @($script:autoRows|Where-Object Selected).Count -ne 5 -or $ui.AutoInterval.SelectedItem.Tag -ne '5') { throw 'Auto defaults / compact tab' }
     if ($ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush]) { throw 'Off state must not glow' }
+    if(!$script:autoRows[1].Ready -or $script:autoRows[1].Status -notmatch 'Без счётчика' -or $ui.AutoReadout.Text -notmatch 'Готово: 2'){throw 'Unlinked profile missing'}
     if (@($script:autoRows|Where-Object Status -eq 'Готов').Count -ne 1 -or $script:autoRows[2].Status -notmatch 'Мало лимита' -or $script:autoRows[3].Status -notmatch 'Устаревшие' -or $script:autoRows[4].Status -notmatch 'Временный сбой') {throw 'Unknown, low, stale and temporary rows cannot look ready'}
     Press $ui.AutoPower
     if (!$script:autoDirty -or !$ui.AutoSave.IsEnabled -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush]) { throw 'Unsaved state must not glow' }
@@ -205,7 +206,16 @@ try {
     Set-AutoData $script:autoData
     if ($ui.AutoNote.Text -match 'Несохранённые изменения'){throw 'Stale draft label'}
     if ($ui.AutoPower.Background -isnot [Windows.Media.LinearGradientBrush]) { throw 'Confirmed Auto indicator' }
+    foreach($combo in $ui.AutoInterval,$ui.AutoPriority,$ui.AutoTargets){
+        $before=$combo.SelectedIndex
+        $wheel=[Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice,0,-120)
+        $wheel.RoutedEvent=[Windows.UIElement]::PreviewMouseWheelEvent
+        $combo.RaiseEvent($wheel)
+        if(!$wheel.Handled -or $before -ne $combo.SelectedIndex -or $script:autoDirty){throw 'Scroll changed policy'}
+    }
+    Write-Output 'OK: Closed policy selectors ignore wheel changes'
     $ui.AutoInterval.SelectedIndex=1
+    if ($ui.AutoReadout.Text -notmatch 'Сохранено: 5 мин'){throw 'Stored interval missing in draft'}
     if (!$script:autoDirty -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush] -or $ui.AutoNote.Text -notmatch 'не подтверждено') {throw 'Edited draft indicator must be neutral until save/read'}
     $script:autoDirty=$false
     Set-AutoData $script:autoData
@@ -219,8 +229,14 @@ try {
     $saved=$script:autoData
     Set-AutoData ([pscustomobject]@{Global=$saved.Global;Chats=@($saved.Chats[0],
       [pscustomobject]@{id='general';title='Shared';source='global';mode='off'},
-      [pscustomobject]@{id='custom';title='Personal';source='chat';mode='auto'})})
+      [pscustomobject]@{id='custom';title='Personal';source='chat';mode='auto';interval=5;priority='auto';order=@([pscustomobject]@{n=2;key='b'});paused_slots=@(2)})})
     if(($ui.AutoTargets.Items.Id -join ',') -ne ',custom,general,synthetic-chat' -or !$ui.AutoTargets.Items[1].Badge -or !$ui.AutoTargets.Items[2].Badge -or $ui.AutoTargets.Items[3].Badge){throw 'Chat status order'}
+    $ui.AutoTargets.SelectedIndex=1
+    $paused=@($script:autoRows|Where-Object N -eq 2)[0]
+    if(!$paused.Selected -or $paused.Ready -or $paused.Status -notmatch 'Пауза' -or $ui.AutoInterval.SelectedItem.Tag -ne '5'){throw 'Chat hold conflicts with global row'}
+    $ui.AutoTargets.SelectedIndex=2
+    if(!@($script:autoRows|Where-Object N -eq 2)[0].Ready){throw 'Hold leaked to inherited chat'}
+    $ui.AutoTargets.SelectedIndex=0
     Set-AutoData $saved
     # Use unsorted synthetic rows. Auto ranks match the backend; switching
     # to manual via the arrow must not sort the array a second time.

@@ -216,7 +216,10 @@ def summary(chat, defaults):
     local = bool(st and st.get('source') != 'global')
     enabled = st.get('mode') == 'auto' if local else defaults['enabled']
     info = read(chat/'session.json')
-    return {'id':chat.name,'sid':chat.name,'title':str(info.get('title') or chat.name)[:120],
+    paused=set(st.get('spent',[]))
+    if st.get('mode')=='auto' and st.get('service_pause'):
+        paused.add(st['service_pause']['slot'])
+    return {'paused_slots':sorted(paused),'id':chat.name,'sid':chat.name,'title':str(info.get('title') or chat.name)[:120],
             'availability':'requires_direct_chatgpt','source':'chat' if local else 'global','mode':'auto' if enabled else 'off','enabled':enabled,
             'interval':st.get('interval',5) if local else defaults['interval'],
             'priority':st.get('priority','auto') if local else defaults['priority'],
@@ -229,12 +232,16 @@ def cli(args, body):
     if args == ['get'] or args == ['set']:
         data = effective_defaults(force=True) if args == ['get'] else update_defaults(body)
         return with_rows(data)
-    if args == ['chats']:
-        data = read_defaults(); rows=[]
+    if args in (['chats'], ['snapshot']):
+        # Single defaults revision for both tabs, even during concurrent edits.
+        data = effective_defaults(force=True) if args == ['snapshot'] else read_defaults()
+        rows=[]
         if root.is_dir():
             for child in sorted(root.iterdir(), reverse=True):
                 try: rows.append(summary(chat_dir(child.name), data))
                 except (OSError, ValueError, TypeError, KeyError, AttributeError): continue
+        if args == ['snapshot']:
+            return {'Global':with_rows(data),'Chats':rows}
         return {'chats':rows}
     if len(args) != 2 or args[0] not in ('chat-set','chat-inherit'):
         raise ValueError('Неизвестная команда автонастроек.')

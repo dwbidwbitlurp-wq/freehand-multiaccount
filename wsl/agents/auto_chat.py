@@ -384,6 +384,12 @@ def next_reserve(st, old):
     return min(pool, key=lambda p: priority(p, mode, now))["n"] if pool else None
 
 
+def no_meter(p):
+    """No linked Codex reader, not a negative reading or a failed check."""
+    return bool(p and p.get('status') in ('unlinked', 'missing') and
+                not p.get('blocked') and not p.get('linked') and p.get('left') is None)
+
+
 def pickable(p, entry, *, entering=True):
     if not p or p["blocked"] or p["key"] != entry["key"]:
         return False
@@ -391,7 +397,8 @@ def pickable(p, entry, *, entering=True):
         return False
     if entering and p.get("week") is not None and p["week"] < WEEK_ENTER:
         return False
-    if entry.get('verified_only'): return bool(p['signal'] and not p.get('stale'))
+    if entry.get('verified_only'):
+        return no_meter(p) or bool(p['signal'] and not p.get('stale'))
     return (
         p["signal"] or entry.get("unknown") or (p["linked"] and p["left"] is not None)
     )
@@ -672,7 +679,8 @@ def options(chat, cfg, body):
                     reserve_low=bool(reserve_windows(p)),
                     waiting_for=sorted(reserve_windows(p)),
                     selected=item.get("key") == p["key"],
-                    unknown=bool(item.get("unknown")),
+                    unmetered=no_meter(p),
+                    unknown=bool(item.get("unknown") or no_meter(p)),
                     spent=n in st.get("spent", []) or bool(hold) or service_paused,
                 )
             )
@@ -707,7 +715,7 @@ def official_reset(exc):
 
 
 def step(
-    chat, failed=None, version=None, failure="quota", deadline=None, generation=None
+    chat, failed=None, version=None, failure="quota", deadline=None, generation=None, *, live_request=False
 ):
     """Advance exactly once, including when several workers exhaust the same slot."""
     with edit(chat) as st:
@@ -719,6 +727,19 @@ def step(
         if generation is not None and generation != st.get("generation", 0):
             return st  # a late response from a previous cycle
         if old is None:
+            # Older Studio policies parked even the very first turn when the
+            # only usable logins had no Codex reader. Only a genuine pending
+            # request may recover such a snapshot before its first poll.
+            if (live_request and failed is None and not st.get('spent') and
+                    not st.get('holds') and not st.get('service_pause') and
+                    st.get('reason') in ('waiting','unavailable') and
+                    any(e.get('verified_only') for e in order)):
+                n = next_reserve(st, None)
+                if n is not None:
+                    st.update(current=n,reason='selected',warm=None)
+                    st.pop('waiting_since',None)
+                    st.pop('next_check',None)
+                    st.pop('manual_at',None)
             return st
         if st.get("service_pause"):
             # A meter tick cannot override a service backoff or a 403.
@@ -976,7 +997,7 @@ def _check_entry(chat, snapshot, entry):
         ):
             return None
         if hold.get('until',0)>time.time(): return None
-        if p["linked"] or entry.get('verified_only'):
+        if not no_meter(p) and (p["linked"] or entry.get('verified_only')):
             with profile_lease(n):
                 refresh(n, entry["key"])
             p = profile(n)
@@ -993,7 +1014,7 @@ def _check_entry(chat, snapshot, entry):
             0 if manual else hold.get("since", 0) + snapshot["interval"] * 60
         )
         if (
-            not entry.get("verified_only") and entry.get("unknown")
+            (no_meter(p) if entry.get('verified_only') else entry.get('unknown'))
             # Manual/periodic refresh authorizes a metadata check, not another
             # inference. In an old saved hold with no reason or deadline we
             # cannot distinguish a confirmed quota denial; fail closed.
@@ -1052,7 +1073,7 @@ def _scan(chat, snapshot):
         expired = []
         now = time.time()
         for entry, p in zip(entries, results):
-            if p and entry.get('verified_only') and now - p['checked'] >= 2 * EVERY:
+            if p and entry.get('verified_only') and not no_meter(p) and now - p['checked'] >= 2 * EVERY:
                 expired.append((entry, p))
                 continue
             if p:
@@ -1073,8 +1094,7 @@ def _scan(chat, snapshot):
             if not ready:
                 st["next_check"] = time.time() + 60 * st["interval"]
                 return
-            # Only verified entries are eligible in this round. Retain the
-            # original, user-approved order for the next official reset.
+            # Retain the user-approved order. Missing readers are not quota signals.
             ordering = st.get("priority", "auto")
             now = time.time()
 
@@ -1179,7 +1199,7 @@ def _refresh_reserves(chat, snapshot):
             if (
                 not p
                 or p["key"] != e["key"]
-                or (not p["linked"] and not e.get("verified_only"))
+                or not p["linked"]
                 or (p["blocked"] and p["status"] not in TEMP_METER)
             ):
                 continue
@@ -1264,7 +1284,7 @@ def pulse(chat):
             if n not in (st.get("current"), st.get("warm")):
                 continue
             d = slot_home(n)
-            if not entry.get("verified_only") and not (d / "codex/auth.json").is_file():
+            if not (d / "codex/auth.json").is_file():
                 continue
             try:
                 if 0 <= time.time() - (d / ".fh-auto-check").stat().st_mtime < EVERY:
@@ -1637,7 +1657,7 @@ def attach(agent, chat):
                 try:
                     st = load(chat,eligible=True)
                     if st.get("mode") == "auto":
-                        st = step(chat)
+                        st = step(chat, live_request=True)
                 except (OSError, ValueError, TypeError, KeyError):
                     raise ModelError(
                         0, "Невозможно прочитать очередь этого чата."
@@ -1906,10 +1926,16 @@ def tick(c):
     if now < getattr(c, "_fh_next_tick", 0):
         return
     c._fh_next_tick = now + 0.9
-    if supported(c.agent.cfg): pulse(c.dir)
     try:
+        if supported(c.agent.cfg):
+            if c.busy:
+                pulse(c.dir)
+            else:
+                # Display policy changes on an idle tab. Only a live turn
+                # or a running worker should drive the queue in the background.
+                load(c.dir,eligible=True)
         stamp = path(c.dir).stat().st_mtime_ns
-    except OSError:
+    except (OSError,ValueError):
         return
     if stamp != getattr(c, "_fh_auto_stamp", None) and c.listeners:
         c._fh_auto_stamp = stamp
