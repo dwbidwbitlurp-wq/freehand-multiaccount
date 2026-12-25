@@ -1105,6 +1105,23 @@ function Invoke-Quick([switch]$EmptySlot) {
 function Confirm-Studio($question) {
     return [Windows.MessageBox]::Show($win,$question,'Freehand Studio','YesNo','Warning','No') -eq 'Yes'
 }
+function Request-ProfileToggle($row) {
+    if (!$row.CanToggle -or (Test-Busy)) { return }
+    $item=$row.Source
+    $change=[pscustomobject]@{Slot=[int]$item.Slot;Enabled=[bool]$item.Disabled;Stamp=$item.ResetStamp}
+    if (!$change.Enabled) {
+        $who="#$($change.Slot)"
+        if($item.Email){$who+=" · $($item.Email)"}
+        $question=if($script:studioEnglish){
+            "Disable profile ${who}?`n`nAn in-flight request can finish. New requests cannot use this profile.`n`n• Backup: Auto skips it until re-enabled.`n• Active: Auto looks for another available profile.`n• No backup: wait for reset if enabled, otherwise stop.`n• Auto off: enable this profile again to send new requests through it.`n`nThe server stays running. Your sign-in and chats are kept."
+        }else{
+            "Выключить профиль ${who}?`n`nНачатый запрос может завершиться. Новые запросы через этот профиль не пойдут.`n`n• Резервный — «Авто» будет пропускать его до включения.`n• Активный — «Авто» поищет другой доступный профиль.`n• Нет резерва — при включённом «Ждать сброса» задача подождёт, иначе остановится.`n• Без «Авто» — для новых запросов через этот профиль включите его снова.`n`nСервер не остановится. Вход и чаты сохранятся."
+        }
+        if (!(Confirm-Studio $question) -or (Test-Busy)) {return}
+    }
+    $script:focusId=$change.Slot
+    Invoke-StudioWork enable $change
+}
 function Request-ProfileReset($item) {
     if (!$item -or (Test-Busy) -or (Test-EmptySlot $item)) { return }
     $id = [int]$item.Slot
@@ -1719,10 +1736,7 @@ $ui.Profiles.AddHandler([Windows.Controls.Button]::ClickEvent, [Windows.RoutedEv
     $ui.Profiles.SelectedItem = $row
     if ($btn.Tag -eq 'open') { Open-StudioSlot $row.Source }
     elseif ($btn.Tag -eq 'enable') {
-        if (!(Test-Busy) -and $row.CanToggle) {
-            $script:focusId = [int]$row.Source.Slot
-            Invoke-StudioWork enable ([pscustomobject]@{Slot=$row.Source.Slot;Enabled=[bool]$row.Source.Disabled;Stamp=$row.Source.ResetStamp})
-        }
+        Request-ProfileToggle $row
     }
     elseif ($btn.Tag -eq 'actions') { Open-RowMenu $row $btn }
     $_.Handled = $true
