@@ -71,6 +71,37 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style TargetType="ComboBoxItem">
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+    <Border Name="itemBox" CornerRadius="6" Padding="10,7" Background="Transparent"><ContentPresenter/></Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsSelected" Value="True"><Setter TargetName="itemBox" Property="Background" Value="{DynamicResource Selected}"/></Trigger>
+     <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="itemBox" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+    <Grid>
+     <ToggleButton IsChecked="{Binding IsDropDownOpen,Mode=TwoWay,RelativeSource={RelativeSource TemplatedParent}}" Focusable="False" ClickMode="Press">
+      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+       <Border Name="comboBoxFace" CornerRadius="9" Background="{DynamicResource Field}" BorderThickness="1" BorderBrush="{DynamicResource Outline}"/>
+       <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="comboBoxFace" Property="Background" Value="{DynamicResource Hover}"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></ToggleButton.Template>
+     </ToggleButton>
+     <ContentPresenter IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="11,4,30,4" VerticalAlignment="Center"/>
+     <Path IsHitTestVisible="False" HorizontalAlignment="Right" Margin="0,0,12,0" VerticalAlignment="Center" Data="M0,0 L4,4 8,0" Stroke="{DynamicResource Muted}" StrokeThickness="1.5"/>
+     <Popup Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" Focusable="False">
+      <Border Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="320" Background="{DynamicResource Popup}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="10" Padding="4" Margin="0,3,0,0">
+       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="True"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+      </Border>
+     </Popup>
+    </Grid>
+    <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.6"/></Trigger></ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style TargetType="ScrollBar">
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
     <Grid Background="Transparent" Margin="3,2">
@@ -241,8 +272,10 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="0,4,0,10">
      <Button DockPanel.Dock="Right" Name="AutoReload" Content="Обновить" Margin="8,0,0,0" Background="{DynamicResource Field}"/>
-     <TextBlock Text="Настройки" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
-     <ComboBox Name="AutoTargets" MinHeight="34" IsTextSearchEnabled="True" DisplayMemberPath="Label" ToolTip="Общие настройки либо конкретный чат" AutomationProperties.Name="Область настроек"/>
+     <TextBlock Text="Применить к" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
+     <ComboBox Name="AutoTargets" MinHeight="34" IsTextSearchEnabled="True" TextSearch.TextPath="Label" ToolTip="Общие настройки либо конкретный чат" AutomationProperties.Name="Область настроек">
+      <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text}"/></DataTemplate></ComboBox.ItemTemplate>
+     </ComboBox>
     </DockPanel>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Name="AutoForm" IsEnabled="False">
@@ -261,7 +294,7 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
         </StackPanel>
        </DockPanel>
       </Border>
-      <Expander Name="AutoAdvanced" Header="Дополнительные настройки" Foreground="{DynamicResource Text}" Padding="0,5" Margin="0,0,6,5">
+      <Expander Name="AutoAdvanced" Header="Приоритет и проверка лимитов" Foreground="{DynamicResource Text}" Padding="0,5" Margin="0,0,6,5">
        <StackPanel>
         <WrapPanel Margin="0,9,0,8">
          <StackPanel Margin="0,0,16,8"><TextBlock Text="После исчерпания" Style="{StaticResource muted}" Margin="0,0,0,4"/><ComboBox Name="AutoInterval" Width="200" MinHeight="32" AutomationProperties.Name="Период проверки"><ComboBoxItem Tag="5" Content="Ждать · каждые 5 минут"/><ComboBoxItem Tag="10" Content="Ждать · каждые 10 минут"/><ComboBoxItem Tag="0" Content="Один проход"/></ComboBox></StackPanel>
@@ -272,15 +305,30 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
          <Button DockPanel.Dock="Right" Name="AutoMoveUp" Content="↑" ToolTip="Выше" AutomationProperties.Name="Переместить профиль выше"/>
          <CheckBox Name="AutoAll" Content="Все доступные профили" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
         </DockPanel>
-        <Border BorderThickness="1" BorderBrush="{DynamicResource Outline}" Background="{DynamicResource Panel}" CornerRadius="10">
-         <ListBox Name="AutoProfiles" MaxHeight="200" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+        <Border BorderThickness="1" BorderBrush="{DynamicResource Outline}" Background="{DynamicResource Panel}" CornerRadius="12">
+         <StackPanel>
+         <Grid Margin="14,9,10,8">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition/><ColumnDefinition Width="122"/><ColumnDefinition Width="122"/></Grid.ColumnDefinitions>
+          <TextBlock Text="Профиль" Style="{StaticResource muted}"/>
+          <TextBlock Grid.Column="1" Text="Состояние" Style="{StaticResource muted}"/>
+          <TextBlock Grid.Column="2" Text="5 часов  ·  сброс" Style="{StaticResource muted}"/>
+          <TextBlock Grid.Column="3" Text="Неделя  ·  сброс" Style="{StaticResource muted}"/>
+         </Grid>
+         <ListBox Name="AutoProfiles" MaxHeight="270" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
           <ListBox.ItemTemplate><DataTemplate>
-           <DockPanel>
-            <TextBlock DockPanel.Dock="Right" Text="{Binding Status}" Style="{StaticResource muted}" Foreground="{Binding StatusTone}" FontSize="12"/>
-            <CheckBox Content="{Binding Label}" IsEnabled="{Binding CanChoose}" IsChecked="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Foreground="{DynamicResource Text}"/>
-           </DockPanel>
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="105"/><ColumnDefinition/><ColumnDefinition Width="122"/><ColumnDefinition Width="122"/></Grid.ColumnDefinitions>
+            <CheckBox Content="{Binding Label}" IsEnabled="{Binding CanChoose}" IsChecked="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Foreground="{DynamicResource Text}" FontWeight="SemiBold"/>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Grid.Column="1">
+             <Ellipse Fill="{Binding StatusTone}" Width="6" Height="6" Margin="0,0,8,0"/>
+             <TextBlock Text="{Binding Status}" Style="{StaticResource muted}" Foreground="{Binding StatusTone}" FontSize="12"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Foreground="{DynamicResource Text}" Width="48" Text="{Binding Five}" FontWeight="SemiBold"/><TextBlock Text="{Binding FiveReset}" Style="{StaticResource muted}" FontSize="11"/></StackPanel>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Foreground="{DynamicResource Text}" Width="48" Text="{Binding Week}" FontWeight="SemiBold"/><TextBlock Text="{Binding WeekReset}" Style="{StaticResource muted}" FontSize="11"/></StackPanel>
+           </Grid>
           </DataTemplate></ListBox.ItemTemplate>
          </ListBox>
+         </StackPanel>
         </Border>
        </StackPanel>
       </Expander>
@@ -297,32 +345,49 @@ if (-not (Get-Command $managerFile).Parameters.ContainsKey('LibraryOnly')) { thr
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
     <DockPanel Margin="0,4,0,12">
      <Button DockPanel.Dock="Right" Name="StatsRefresh" Content="Обновить" Background="{DynamicResource Field}" Margin="8,0,0,0" AutomationProperties.Name="Обновить статистику"/>
-     <StackPanel><TextBlock Text="Активность" FontSize="20" FontWeight="SemiBold"/><TextBlock Name="StatsStatus" Text="Загрузка подтверждённых данных…" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite"/></StackPanel>
+     <StackPanel><StackPanel Orientation="Horizontal"><TextBlock Text="Активность аккаунтов" FontSize="20" FontWeight="SemiBold"/><TextBlock Name="StatsFootnote" Text="&#xE946;" FontFamily="Segoe MDL2 Assets" FontSize="14" Padding="8,4,4,2" VerticalAlignment="Center" Cursor="Help" Foreground="{DynamicResource Muted}" Focusable="True" AutomationProperties.Name="О статистике Codex" ToolTip="Профили → ⋯ → Подключить лимиты (Codex).&#x0a;После очистки показания остаются в архиве. Один аккаунт учитывается один раз."/></StackPanel><TextBlock Name="StatsStatus" Text="Загрузка подтверждённых данных…" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite"/></StackPanel>
     </DockPanel>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Margin="0,0,6,8">
-      <UniformGrid Columns="3" Rows="1">
-       <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="13" Margin="0,0,8,0" Padding="14">
-        <StackPanel><TextBlock Text="Токены за всё время" Style="{StaticResource muted}"/><TextBlock Name="StatsTokens" Text="—" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,2"/><TextBlock Name="StatsKnown" Text="Нет данных" Style="{StaticResource muted}" FontSize="11"/></StackPanel>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="1.42*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+       <Border BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="15" Margin="0,0,10,0" Padding="17,14">
+        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="{DynamicResource HeroColor}" Offset="0"/><GradientStop Color="{DynamicResource HeroEnd}" Offset="1"/></LinearGradientBrush></Border.Background>
+        <StackPanel>
+         <TextBlock Text="Токены за всё время" Foreground="{DynamicResource AccentText}" FontWeight="SemiBold" FontSize="13"/>
+         <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,6,0,4" MaxHeight="40"><TextBlock Name="StatsTokens" Text="—" FontSize="29" FontWeight="SemiBold"/></Viewbox>
+         <TextBlock Name="StatsKnown" Text="Нет данных" Style="{StaticResource muted}" FontSize="12" TextWrapping="Wrap"/>
+        </StackPanel>
        </Border>
-       <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="13" Margin="0,0,8,0" Padding="14">
-        <StackPanel><TextBlock Text="Аккаунтов в истории" Style="{StaticResource muted}"/><TextBlock Name="StatsAccounts" Text="—" FontSize="22" FontWeight="SemiBold" Margin="0,8,0,2"/><TextBlock Name="StatsCurrent" Text="Нет данных" Style="{StaticResource muted}" FontSize="11"/></StackPanel>
+       <Border Grid.Column="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="15" Margin="0,0,10,0" Padding="17,14">
+        <StackPanel><TextBlock Text="Уникальные аккаунты" Style="{StaticResource muted}" FontSize="13"/><TextBlock Name="StatsAccounts" Text="—" FontSize="27" FontWeight="SemiBold" Margin="0,7,0,5"/><TextBlock Name="StatsCurrent" Text="Нет данных" Style="{StaticResource muted}" FontSize="12" TextWrapping="Wrap"/></StackPanel>
        </Border>
-       <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="13" Padding="14">
-        <StackPanel><TextBlock Text="Дней подряд" Style="{StaticResource muted}"/><TextBlock Name="StatsStreak" Text="—" FontSize="22" FontWeight="SemiBold" Margin="0,8,0,2"/><TextBlock Name="StatsStreakNote" Text="По подтверждённой активности" Style="{StaticResource muted}" FontSize="11" TextWrapping="Wrap"/></StackPanel>
+       <Border Grid.Column="2" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="15" Padding="17,14">
+        <StackPanel><TextBlock Text="Дней подряд" Style="{StaticResource muted}" FontSize="13"/><TextBlock Name="StatsStreak" Text="—" FontSize="27" FontWeight="SemiBold" Margin="0,7,0,5"/><TextBlock Name="StatsStreakNote" Text="По подтверждённой активности" Style="{StaticResource muted}" FontSize="12" TextWrapping="Wrap"/></StackPanel>
        </Border>
-      </UniformGrid>
+      </Grid>
       <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="14" Padding="14" Margin="0,10,0,0">
        <StackPanel>
-        <DockPanel Margin="0,0,0,10"><TextBlock DockPanel.Dock="Right" Text="UTC" Style="{StaticResource muted}"/><TextBlock Text="Последние 365 дней" FontWeight="SemiBold"/></DockPanel>
-        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><Grid Name="StatsHeatmap" MinWidth="600" Height="90"/></ScrollViewer>
+        <DockPanel Margin="0,0,0,14">
+         <TextBlock DockPanel.Dock="Right" Name="StatsToday" Foreground="{DynamicResource Success}" FontSize="13" FontWeight="SemiBold"/>
+         <TextBlock Text="Последние 365 дней" FontWeight="SemiBold"/>
+        </DockPanel>
+        <Grid MinWidth="600">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="25"/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <UniformGrid Rows="7" Grid.Column="0" Height="105" Margin="0,20,0,0">
+          <TextBlock Text="Пн" Style="{StaticResource muted}" FontSize="10"/><Border/>
+          <TextBlock Text="Ср" Style="{StaticResource muted}" FontSize="10"/><Border/>
+          <TextBlock Text="Пт" Style="{StaticResource muted}" FontSize="10"/><Border/>
+          <TextBlock Text="Вс" Style="{StaticResource muted}" FontSize="10"/>
+         </UniformGrid>
+         <StackPanel Grid.Column="1"><Grid Name="StatsMonths" Height="20"/><Grid Name="StatsHeatmap" Height="105"/></StackPanel>
+        </Grid>
         <DockPanel Margin="0,8,0,0">
          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right"><TextBlock Text="Меньше " Style="{StaticResource muted}"/><Border Width="11" Height="11" Background="{DynamicResource Track}" CornerRadius="2" Margin="1"/><Border Width="11" Height="11" Background="#31594E" CornerRadius="2" Margin="1"/><Border Width="11" Height="11" Background="#329978" CornerRadius="2" Margin="1"/><Border Width="11" Height="11" Background="#40CD9C" CornerRadius="2" Margin="1"/><TextBlock Text=" Больше" Style="{StaticResource muted}"/></StackPanel>
-         <TextBlock Text="Пустая клетка — нет сведений" Style="{StaticResource muted}"/>
+         <TextBlock Text="Контур — нет данных   ·   Полоска — неполные данные" Style="{StaticResource muted}" FontSize="11"/>
         </DockPanel>
        </StackPanel>
       </Border>
-      <TextBlock Name="StatsFootnote" Text="История не удаляется при отключении или очистке профиля. Неизвестные дни не считаются нулевыми." Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="12" Margin="0,11,0,0"/>
      </StackPanel>
     </ScrollViewer>
    </Grid>
@@ -413,6 +478,8 @@ function Set-StudioTheme([string]$Theme) {
         $brush.Freeze()
         $win.Resources[$key] = $brush
     }
+    $win.Resources['HeroColor']=$win.Resources['AccentSoft'].Color
+    $win.Resources['HeroEnd']=$win.Resources['Panel'].Color
     $script:Cfg.studio_theme = if ($light) { 'light' } else { 'dark' }
     $ui.ThemeName.Text = if ($light) { 'Светлая' } else { 'Тёмная' }
 }
@@ -878,7 +945,8 @@ function Start-StudioFeature([string]$Feature,[string]$Operation='get',[string]$
         $script:featureJobs[$Feature]=@{PS=$ps;Pending=$ps.BeginInvoke();Operation=$Operation}
     }catch{$ps.Dispose();throw}
     if($Feature -eq 'stats'){
-        $script:statsNext=[datetime]::UtcNow.AddMinutes(5);$ui.StatsRefresh.IsEnabled=$false
+        if($Operation -eq 'refresh'){$script:statsNext=[datetime]::UtcNow.AddMinutes(5)}
+        $ui.StatsRefresh.IsEnabled=$false
         $ui.StatsStatus.Text='Обновляем подтверждённую историю…'
     }else{
         $ui.AutoReload.IsEnabled=$ui.AutoTargets.IsEnabled=$ui.AutoForm.IsEnabled=$ui.AutoSave.IsEnabled=$ui.AutoInherit.IsEnabled=$false
@@ -939,19 +1007,24 @@ function Show-Stats($data){
     if(!$data){return}
     $known=Format-UsageNumber $data.lifetime_tokens
     $ui.StatsTokens.Text=$known
-    $ui.StatsKnown.Text="$($data.accounts_with_usage) из $($data.accounts) с данными"
-    if($data.partial){$ui.StatsKnown.Text+=' · неполные'}
+    $ui.StatsKnown.Text="Счётчики: $($data.accounts_with_usage) из $($data.accounts)"
+    if($data.partial){$ui.StatsKnown.Text+=' · частично'}
     $ui.StatsAccounts.Text=Format-UsageNumber $data.accounts
-    $ui.StatsCurrent.Text="$($data.current_accounts) сейчас · $($data.fresh_accounts) свежих"
+    $archived=[Math]::Max(0,[int]$data.accounts-[int]$data.current_accounts)
+    $ui.StatsCurrent.Text="В профилях: $($data.current_accounts) · В архиве: $archived"
+    $ui.StatsCurrent.ToolTip='Архив — аккаунты вне текущих профилей. Последние известные счётчики входят в итог.'
     $ui.StatsStreak.Text=Format-UsageNumber $data.streak
     $ui.StatsStreakNote.Text=if($data.streak_partial){'Серия по сохранённым данным'}elseif($data.streak_source -eq 'provider'){'Серия по данным аккаунта'}else{'По подтверждённой активности'}
     $parts=@('Данные Codex')
     if($data.partial){$parts+='История неполная'}
     if($data.stale){$parts+='Есть устаревшие данные'}
-    if($data.cached_accounts){$parts+="Из сохранённой истории: $($data.cached_accounts)"}
+    $parts+="Свежих: $($data.fresh_accounts)"
     if($data.last_seen){try{$parts+='Проверка: '+[DateTimeOffset]::FromUnixTimeSeconds([long]$data.last_seen).LocalDateTime.ToString('dd.MM.yyyy HH:mm')}catch{}}
     else{$parts+='Нет подтверждённого получения'}
     $ui.StatsStatus.Text=if($script:statsError){$script:statsError+' · '+($parts -join ' · ')}else{$parts -join ' · '}
+    $months=$ui.StatsMonths
+    $months.Children.Clear();$months.ColumnDefinitions.Clear()
+    $ui.StatsToday.Text='Сегодня · нет данных'
     $grid=$ui.StatsHeatmap
     $grid.Children.Clear();$grid.RowDefinitions.Clear();$grid.ColumnDefinitions.Clear()
     $days=@($data.days|Sort-Object date)
@@ -960,7 +1033,24 @@ function Show-Stats($data){
     $offset=([int]$first.DayOfWeek+6)%7
     $weeks=[int][Math]::Ceiling(($days.Count+$offset)/7.0)
     for($i=0;$i -lt 7;$i++){$grid.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())}
-    for($i=0;$i -lt $weeks;$i++){$grid.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())}
+    $today=$days[-1]
+    if($null -ne $today.tokens){
+        $ui.StatsToday.Text="Сегодня · $(Format-UsageNumber $today.tokens) токенов"
+        if($today.partial){$ui.StatsToday.Text+=' · частично'}
+    }
+    for($i=0;$i -lt $weeks;$i++){
+        $grid.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
+        $months.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
+    }
+    $monthNames='Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'
+    for($dt=$first.AddDays(1-$first.Day);$dt -le $first.AddDays($days.Count-1);$dt=$dt.AddMonths(1)){
+        $col=[int][Math]::Floor((($dt-$first).Days+$offset)/7.0)
+        if($col -lt 0 -or $col -gt $weeks-3){continue}
+        $label=[Windows.Controls.TextBlock]::new();$label.Text=$monthNames[$dt.Month-1]
+        $label.Foreground=$win.Resources['Muted'];$label.FontSize=11
+        [Windows.Controls.Grid]::SetColumn($label,$col);[Windows.Controls.Grid]::SetColumnSpan($label,3)
+        [void]$months.Children.Add($label)
+    }
     $max=1.0;foreach($day in $days){if($null -ne $day.tokens){$max=[Math]::Max($max,[double]$day.tokens)}}
     for($i=0;$i -lt $days.Count;$i++){
         $day=$days[$i];$tile=[Windows.Controls.Border]::new()
@@ -979,7 +1069,9 @@ function Show-Stats($data){
         }
         if($day.partial){$value+=' · неполные данные'}
         if($day.cached_accounts){$value+=' · сохранённые данные'}
-        if($day.partial -or $day.cached_accounts){$tile.BorderBrush=$win.Resources['Caution'];$tile.BorderThickness=[Windows.Thickness]::new(1)}
+        if($null -ne $day.tokens -and ($day.partial -or $day.cached_accounts)){
+            $tile.BorderBrush=$win.Resources['Caution'];$tile.BorderThickness=[Windows.Thickness]::new(0,0,0,2)
+        }
         $tile.ToolTip="$($day.date) UTC · $value"
         [Windows.Automation.AutomationProperties]::SetName($tile,[string]$tile.ToolTip)
         [Windows.Controls.Grid]::SetColumn($tile,[int][Math]::Floor(($i+$offset)/7.0));[Windows.Controls.Grid]::SetRow($tile,($i+$offset)%7)
@@ -1008,7 +1100,33 @@ function Set-AutoData($data){
     }
 }
 function Set-AutoCombo($combo,[string]$value){
-    $combo.SelectedIndex=0;foreach($item in $combo.Items){if([string]$item.Tag -eq $value){$combo.SelectedItem=$item;break}}
+    foreach($item in $combo.Items){if([string]$item.Tag -eq $value){$combo.SelectedItem=$item;return}}
+    $combo.SelectedIndex=0
+}
+function Sort-AutoRows {
+    $mode=[string]$ui.AutoPriority.SelectedItem.Tag
+    if(!$mode -or !$script:autoRows.Count){return}
+    if($mode -eq 'manual'){
+        $script:autoRows=@($script:autoRows|Where-Object Owner)+@($script:autoRows|Where-Object {!$_.Owner})
+        return
+    }
+    # Rank comes from the same cached snapshot as limits. A global draft has
+    # no owner. In a live chat the owner stays separate from the reserves.
+    $script:autoRows=@($script:autoRows | Sort-Object -Property @{Expression={
+        if($_.Owner){-1}
+        elseif($null -ne $_.Ranks.$mode){[int]$_.Ranks.$mode}
+        else{[int]::MaxValue}
+    }},N)
+}
+function Get-AutoCounter($value){
+    if($null -eq $value){return '—'}
+    return ('{0:0.#}%' -f [double]$value)
+}
+function Get-AutoReset($stamp){
+    if(!$stamp){return ''}
+    if([double]$stamp -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()){return 'проверка'}
+    if([double]$stamp -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+2147483647){return ''}
+    Format-ResetLeft $stamp
 }
 function Load-AutoDraft{
     if(!$script:autoData -or !$ui.AutoTargets.SelectedItem){return}
@@ -1036,16 +1154,26 @@ function Load-AutoDraft{
             $low=($null -ne $r.five_hour -and [double]$r.five_hour -le 5) -or ($null -ne $r.week -and [double]$r.week -lt 4) -or ($null -ne $r.left -and [double]$r.left -le 0)
             $ready=[bool]($available -and $r.ready -eq $true -and $r.signal -and !$r.stale -and !$r.blocked -and !$low)
             $status=if($r.status -eq 'disabled'){'Выключен'}elseif($r.status -eq 'mismatch'){'Аккаунт сменился'}elseif($r.status -eq 'duplicate'){'Повтор аккаунта'}elseif(!$available){'Недоступен'}elseif($r.blocked){'Временный сбой · ждём проверки'}elseif($r.stale){'Устаревшие лимиты'}elseif(!$r.signal -or $null -eq $r.left){'Без подтверждённых лимитов'}elseif($low){'Мало лимита · ждём проверки'}elseif($ready){'Готов'}else{'Ждём подтверждения'}
-            [pscustomobject]@{N=$id;Key=[string]$r.key;Label="#$id";Status=$status;Ready=$ready;StatusTone=$(if($ready){$win.Resources['Success']}else{$win.Resources['Muted']});Selected=[bool]$chosen;Available=$available;CanChoose=[bool]($available -or $same);Unknown=$(if($same){[bool]$prior.unknown}else{!$r.signal})}
+            $owner=[bool]($script:autoTargetId -and $policy.current -eq $id -and $chosen)
+            if($owner){$status='Основной · '+$status}
+            [pscustomobject]@{
+                N=$id;Key=[string]$r.key;Label="#$id";Status=$status;Owner=$owner;Ranks=$r.ranks
+                Five=(Get-AutoCounter $r.five_hour);Week=(Get-AutoCounter $r.week)
+                FiveReset=(Get-AutoReset $r.resets.five_hour);WeekReset=(Get-AutoReset $r.resets.week)
+                Ready=$ready;StatusTone=$(if($ready){$win.Resources['Success']}else{$win.Resources['Muted']})
+                Selected=[bool]$chosen;Available=$available;CanChoose=[bool]($available -or $same);Unknown=$(if($same){[bool]$prior.unknown}else{!$r.signal})
+            }
         })
+        Sort-AutoRows
         $ui.AutoProfiles.ItemsSource=$script:autoRows
         $availableCount=@($script:autoRows|Where-Object Available).Count
         $ui.AutoAll.IsChecked=if($fromGlobal){[bool]$global.all_profiles}else{[bool]($availableCount -gt 0 -and !@($script:autoRows|Where-Object {$_.Available -and !$_.Selected}).Count)}
         $ui.AutoHeading.Text=if(!$script:autoTargetId){'Общий авторежим'}else{'Авторежим этого чата'}
-        $ui.AutoPolicyHint.Text=if(!$script:autoTargetId){'Новые чаты и чаты без собственных настроек. Индивидуальные настройки сохраняются. Авто действует только при прямом входе ChatGPT.'}elseif($policy.source -eq 'chat'){'Этот чат использует свои настройки. Верните общие, чтобы наследовать Studio.'}else{'Этот чат наследует Studio. Сохранение создаст отдельные настройки.'}
+        $ui.AutoPolicyHint.Text=if(!$script:autoTargetId){'Для новых чатов и чатов без своих настроек · Нужен вход в ChatGPT.'}elseif($policy.source -eq 'chat'){'Этот чат использует свои настройки. Верните общие, чтобы наследовать Studio.'}else{'Этот чат наследует Studio. Сохранение создаст отдельные настройки.'}
         if($script:autoTargetId -and $policy.availability -eq 'requires_direct_chatgpt'){$ui.AutoPolicyHint.Text+=' Авто действует только в окнах с прямым входом ChatGPT.'}
         $ui.AutoInherit.Visibility=if($script:autoTargetId -and $policy.source -eq 'chat'){'Visible'}else{'Collapsed'}
     }finally{$script:autoPainting=$false}
+    if($ui.AutoNote.Text -like 'Несохранённые изменения*'){$ui.AutoNote.Text='Настройки загружены.'}
     Update-AutoForm
 }
 function Update-AutoForm{
@@ -1063,8 +1191,10 @@ function Update-AutoForm{
     }else{$ui.AutoPower.Background=$win.Resources['Field']}
     $ui.AutoPower.Foreground=if($confirmed){[Windows.Media.Brushes]::White}else{$win.Resources['ControlText']}
     $ui.AutoLamp.Fill=if($confirmed){$win.Resources['Healthy']}else{$win.Resources['Muted']}
+    $readyCount=@($script:autoRows|Where-Object {$_.Selected -and $_.Ready}).Count
     $c=@($script:autoRows|Where-Object Selected).Count;$interval=[string]$ui.AutoInterval.SelectedItem.Tag
     $ui.AutoReadout.Text=if(!$script:autoData){'Нет подтверждённых настроек'}elseif($interval -eq '0'){"$c выбрано · один проход"}elseif($interval){"$c выбрано · проверка каждые $interval мин"}else{'Нет данных'}
+    if($script:autoData){$ui.AutoReadout.Text+=" · Готово: $readyCount"}
     $ui.AutoSave.IsEnabled=[bool]($script:autoData -and !$busy -and $script:autoDirty -and (!$script:autoEnabled -or $c -gt 0 -or $interval -in '5','10'))
     $ui.AutoInherit.IsEnabled=[bool]($script:autoData -and !$busy -and $script:autoTargetId)
 }
@@ -1081,6 +1211,7 @@ function Request-AutoReload{
 function Move-AutoProfile([int]$delta){
     $i=$ui.AutoProfiles.SelectedIndex;$j=$i+$delta
     if($i -lt 0 -or $j -lt 0 -or $j -ge $script:autoRows.Count){return}
+    if($script:autoRows[$i].Owner -or $script:autoRows[$j].Owner){return}
     $a=$script:autoRows[$i];$script:autoRows[$i]=$script:autoRows[$j];$script:autoRows[$j]=$a
     $ui.AutoProfiles.ItemsSource=$null;$ui.AutoProfiles.ItemsSource=$script:autoRows;$ui.AutoProfiles.SelectedIndex=$j
     $ui.AutoProfiles.ScrollIntoView($a);Set-AutoCombo $ui.AutoPriority 'manual';Mark-AutoDirty
@@ -1101,7 +1232,16 @@ $ui.AutoTargets.Add_SelectionChanged({
 })
 $ui.AutoPower.Add_Click({$script:autoEnabled=!$script:autoEnabled;Mark-AutoDirty})
 $ui.AutoInterval.Add_SelectionChanged({Mark-AutoDirty})
-$ui.AutoPriority.Add_SelectionChanged({Mark-AutoDirty})
+$ui.AutoPriority.Add_SelectionChanged({
+    if($script:autoPainting -or $ui.AutoPriority.SelectedIndex -lt 0){return}
+    if($ui.AutoPriority.SelectedItem.Tag -ne 'manual'){
+        $picked=$ui.AutoProfiles.SelectedItem
+        Sort-AutoRows
+        $ui.AutoProfiles.ItemsSource=$script:autoRows
+        if($picked){$ui.AutoProfiles.SelectedItem=$picked}
+    }
+    Mark-AutoDirty
+})
 $ui.AutoAll.Add_Click({
     if($script:autoPainting){return}
     foreach($r in $script:autoRows){if($r.Available -or $r.Selected){$r.Selected=[bool]($ui.AutoAll.IsChecked -and ($r.Available -or $r.Selected))}}
@@ -1129,7 +1269,10 @@ $ui.AutoSave.Add_Click({
     $body=@{enabled=[bool]$script:autoEnabled;mode=$(if($script:autoEnabled){'auto'}else{'off'});interval=[int]$ui.AutoInterval.SelectedItem.Tag;
         priority=[string]$ui.AutoPriority.SelectedItem.Tag;all_profiles=[bool]$ui.AutoAll.IsChecked;version=$policy.version;
         order=@($selected|ForEach-Object{@{n=[int]$_.N;key=$_.Key;unknown=[bool]$_.Unknown}})}
-    if($script:autoTargetId){Start-StudioFeature auto chat-set $script:autoTargetId $body}
+    if($script:autoTargetId){
+        $body.global_version=$script:autoData.Global.version
+        Start-StudioFeature auto chat-set $script:autoTargetId $body
+    }
     else{Start-StudioFeature auto set '' $body}
 })
 $ui.AutoInherit.Add_Click({

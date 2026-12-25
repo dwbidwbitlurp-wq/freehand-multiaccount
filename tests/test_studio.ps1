@@ -158,12 +158,13 @@ try {
     }
     $slots[0].Disabled=$false
     Show-StudioRows -Rebuild
+    $clock=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     Set-AutoData ([pscustomobject]@{
         Global=[pscustomobject]@{enabled=$false;interval=5;priority='auto';all_profiles=$true;version='demo';order=@();rows=@(
-            [pscustomobject]@{n=1;key='a';available=$true;selected=$true;status='ok';ready=$true;signal=$true;left=90;five_hour=100;week=90},
+            [pscustomobject]@{n=1;key='a';available=$true;selected=$true;status='ok';ready=$true;signal=$true;left=90;five_hour=100;week=90;resets=@{five_hour=$clock+4200;week=$clock+90000}},
             [pscustomobject]@{n=2;key='b';available=$true;selected=$true;status='unlinked';ready=$false;signal=$false;left=$null},
-            [pscustomobject]@{n=3;key='c';available=$true;selected=$true;status='ok';ready=$false;signal=$true;left=0;five_hour=0;week=90},
-            [pscustomobject]@{n=4;key='d';available=$true;selected=$true;status='ok';ready=$false;signal=$true;stale=$true;left=80},
+            [pscustomobject]@{n=3;key='c';available=$true;selected=$true;status='ok';ready=$false;signal=$true;left=0;five_hour=0;week=90;resets=@{five_hour=$clock+600;week=$clock+104400}},
+            [pscustomobject]@{n=4;key='d';available=$true;selected=$true;status='ok';ready=$false;signal=$true;stale=$true;left=80;five_hour=80;week=92},
             [pscustomobject]@{n=5;key='e';available=$true;selected=$true;status='error';ready=$false;signal=$true;blocked=$true;left=75}
         )}
         Chats=@([pscustomobject]@{id='synthetic-chat';title='Тестовый чат';source='chat';mode='off';version='chat';interval=0;priority='manual';order=@([pscustomobject]@{n=2;key='b'})})
@@ -177,6 +178,7 @@ try {
     $script:autoDirty=$false
     $script:autoData.Global.enabled=$true
     Set-AutoData $script:autoData
+    if ($ui.AutoNote.Text -match 'Несохранённые изменения'){throw 'Stale draft label'}
     if ($ui.AutoPower.Background -isnot [Windows.Media.LinearGradientBrush]) { throw 'Confirmed Auto indicator' }
     $ui.AutoInterval.SelectedIndex=1
     if (!$script:autoDirty -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush] -or $ui.AutoNote.Text -notmatch 'не подтверждено') {throw 'Edited draft indicator must be neutral until save/read'}
@@ -188,6 +190,21 @@ try {
         Save-FixtureScreenshot 'studio-auto-advanced-demo.png'
         $ui.AutoAdvanced.IsExpanded=$false
     }
+    # Use unsorted synthetic rows. Auto ranks match the backend; switching
+    # to manual via the arrow must not sort the array a second time.
+    $savedGlobal=$script:autoData
+    $rankData=[pscustomobject]@{Global=[pscustomobject]@{enabled=$true;interval=5;priority='auto';all_profiles=$true;version='test';order=@();rows=@(
+        [pscustomobject]@{n=1;key='a';available=$true;selected=$true;signal=$true;ready=$true;left=50;five_hour=70;week=50;ranks=@{auto=1;week=0}},
+        [pscustomobject]@{n=2;key='b';available=$true;selected=$true;signal=$true;ready=$true;left=17;five_hour=100;week=17;ranks=@{auto=0;week=2}},
+        [pscustomobject]@{n=3;key='c';available=$true;selected=$true;signal=$true;ready=$true;left=30;five_hour=30;week=36;ranks=@{auto=2;week=1}}
+    )};Chats=@()}
+    Set-AutoData $rankData
+    if(($script:autoRows.N -join ',') -ne '2,1,3' -or $script:autoRows[0].Five -ne '100%'){throw 'Auto sort / percentage'}
+    Set-AutoCombo $ui.AutoPriority 'week'
+    if(($script:autoRows.N -join ',') -ne '1,3,2'){throw 'Week sort'}
+    $ui.AutoProfiles.SelectedIndex=1;Press $ui.AutoMoveUp
+    if(($script:autoRows.N -join ',') -ne '3,1,2' -or $ui.AutoPriority.SelectedItem.Tag -ne 'manual'){throw 'Manual order lost on arrow'}
+    Set-AutoData $savedGlobal
     $ui.AutoTargets.SelectedIndex=1
     if ($ui.AutoInherit.Visibility -ne 'Visible' -or $ui.AutoPower.Background -is [Windows.Media.LinearGradientBrush] -or $ui.AutoInterval.SelectedItem.Tag -ne '0' -or @($script:autoRows|Where-Object Selected).Count -ne 1 -or @($script:autoRows|Where-Object Selected)[0].N -ne 2) { throw 'Independent per-chat override preserves OFF selection and interval' }
     # Global OFF with a custom order must not become all profiles / 5 min in an inherited chat.
@@ -203,6 +220,7 @@ try {
     $days=@(foreach($n in 0..364){[pscustomobject]@{date=([datetime]::UtcNow.Date.AddDays($n-364)).ToString('yyyy-MM-dd');tokens=$(if($n -eq 0){$null}elseif($n -eq 364){0}else{42});partial=($n -eq 0)}})
     $script:statsData=[pscustomobject]@{schema=1;timezone='UTC';days=$days;lifetime_tokens=123;partial=$true;stale=$true;accounts=4;accounts_with_usage=3;current_accounts=2;fresh_accounts=1;streak=2;last_seen=$null}
     Show-Stats $script:statsData
+    if($ui.StatsCurrent.Text -notmatch 'В архиве: 2' -or $ui.StatsMonths.Children.Count -lt 11 -or $ui.StatsToday.Text -notmatch '0 токенов' -or $ui.StatsKnown.Text -notmatch '3 из 4'){throw 'Statistics calendar or reporting coverage'}
     Select-StudioTab stats
     if ($ui.StatsPane.Visibility -ne 'Visible' -or $ui.StatsHeatmap.Children.Count -ne 365 -or $ui.StatsTokens.Text -ne '123' -or $ui.StatsStatus.Text -notmatch 'неполная' -or $ui.StatsHeatmap.Children[0].ToolTip -notmatch 'нет сведений' -or $ui.StatsHeatmap.Children[364].ToolTip -notmatch '0 токенов') { throw 'Statistics / missing day' }
     if ($script:FixtureCaptureDir) {

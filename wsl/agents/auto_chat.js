@@ -278,7 +278,7 @@ const fhChooseRoute=guard(async ()=>{
         text(cache,cached);cache.hidden=!cached;
         identity.title=[why,ok&&skipped(p)&&blockedText[p.status],cached,p?.measured&&ok?'Проверка: '+new Date(p.measured*1000).toLocaleString('ru-RU'):''].filter(Boolean).join(' · ');
         missing.hidden=known;
-        text(missing,!ok?'—':p.left!=null?`Другое окно: ${percent(p.left)}`:'Нет данных');
+        text(missing,!ok?'—':p?.status==='error'?'Сбой проверки':p.left!=null?`Другое окно: ${percent(p.left)}`:'Нет данных');
         for(const meter of parent.querySelectorAll('.fh-meter'))meter.hidden=!known;
         if(known)for(const render of meters)render(p);
       };
@@ -302,14 +302,14 @@ const fhChooseRoute=guard(async ()=>{
       text(cardInfo,pool+' · '+(cycle.checked?`Проверка каждые ${minutes.value} мин`:'Один проход'));
       cardInfo.title=[`Выбрано: ${chosenCount}`,wait.length?`Мало лимита: ${wait.length}`:null,unknown.length?`Без подтверждённых лимитов: ${unknown.length}`:null].filter(Boolean).join(' · ');
       text(scope,info.source==='chat'?'Этот чат':'Общие · Studio');
-      text(sequence,route||(chosen.length?'Нет подтверждённых готовых':'Отметьте профили ниже'));sequence.title=route;
+      text(sequence,route||(chosen.length?'Пока нет готовых':'Отметьте профили ниже'));sequence.title=route;
       const delay=wait.length?(!active?'Мало лимита: ':!state.interval&&wait.some(r=>r.data.spent)?'Исчерпаны: ':'Ждут сброса: ')+names(wait):'';
       waiting.hidden=!delay;text(waiting,delay);waiting.title=delay;
       const total=rows.filter(available).length,count=chosen.length,availableCount=chosen.filter(available).length;
       toggle.checked=total>0&&availableCount===total;toggle.indeterminate=availableCount>0&&availableCount<total;
       toggle.disabled=!state.supported||!total;
       cycle.disabled=!state.supported;minutes.disabled=!cycle.checked||!state.supported;
-      text(description,cycle.checked?'После исчерпания лимитов ждём сброса и проверяем очередь по порядку.':'Один проход: когда лимиты закончатся, задача остановится.');
+      text(description,cycle.checked?'Если нет свежих показаний, ждём следующей проверки.':'Один проход: когда лимиты закончатся, задача остановится.');
       const chosenIds=order.filter(r=>r.selected).map(r=>r.n);
       const signature=JSON.stringify([sort,cycle.checked?minutes.value:null,sort==='manual'?chosenIds:chosenIds.sort((a,b)=>a-b)]);
       if(initial===undefined)initial=signature;
@@ -335,7 +335,8 @@ const fhChooseRoute=guard(async ()=>{
         active&&pause?'Пауза сервиса'+(pause.until*1000>Date.now()?' · '+fhQuotaDate(pause.until):''):
         active&&state.next_check?'Ожидание · '+(fhQuotaDate(state.next_check)||'проверка'):
         active&&!state.current?'Нет готовых профилей':'';
-      text(cardStatus,shortIssue);cardStatus.hidden=!shortIssue;
+      const feedback=shortIssue||(active&&state.current?`Работает #${state.current} · резервов готово: ${ready.length}`:'');
+      text(cardStatus,feedback);cardStatus.hidden=!feedback;
       save.disabled=conflict||readFailed||!state.supported||invalid||(!count&&!cycle.checked);
       if(powerOff)powerOff.disabled=conflict||readFailed||!state.supported;
       if(inheritBtn)inheritBtn.disabled=conflict||readFailed;
@@ -363,6 +364,7 @@ const fhChooseRoute=guard(async ()=>{
       return {line,refresh(i,length){
         const ok=available(r);
         if(!ok)line.dataset.blocked='true';else delete line.dataset.blocked;
+        line.dataset.ready=String(!!(ok&&verified(r.data)&&!pending(r.data)&&!paused(r.data)));
         line.title=ok&&r.data.left==null?'Без подтверждённых лимитов: ждём проверки.':'';
         chk.checked=(ok||retained(r))&&r.selected;chk.disabled=(!ok&&!(retained(r)&&r.selected))||!state.supported;
         moves[0].disabled=i===0;moves[1].disabled=i===length-1;
@@ -440,7 +442,7 @@ const fhChooseRoute=guard(async ()=>{
       powerOff=off;off.setAttribute('aria-describedby','fh-auto-summary');powerActions.append(off);
     }
     const meta=el('div','fh-route-meta');
-    meta.append(guide,el('span','','При переходе резерв получит контекст чата.'));
+    meta.append(guide);
     const advanced=el('details','fh-route-advanced');
     const summary=el('summary','','Подробнее');
     advanced.append(summary,advancedHead,fixed,queue,list,notice,mode,description,checkNow,consent,meta,bar);

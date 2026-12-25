@@ -114,14 +114,14 @@ def test_usage_stats():
 
         r = cli()
         assert r["accounts"] == 0 and r["lifetime_tokens"] is None and r["streak"] is None
-        a = slot(1, "a@example.test", "subject-a", usage=usage(999, {D0: 999}))
-        (a / "codex/mock.json").write_text(json.dumps({"email": "wrong@example.test",
+        a = slot(1, "a@example.com", "subject-a", usage=usage(999, {D0: 999}))
+        (a / "codex/mock.json").write_text(json.dumps({"email": "wrong@example.com",
                                                        "usage": usage(999, {D0: 999})}))
-        slot(2, "a@example.test", "subject-a", usage=usage(100, {D0: 5, D1: 10, D2: 0}))
-        slot(3, "c@example.test", "subject-c", linked=False)
-        b = slot(4, "b@example.test", "subject-b", usage=usage(200, {D0: 4, D1: 3, D2: 2}))
+        slot(2, "a@example.com", "subject-a", usage=usage(100, {D0: 5, D1: 10, D2: 0}))
+        slot(3, "c@example.com", "subject-c", linked=False)
+        b = slot(4, "b@example.com", "subject-b", usage=usage(200, {D0: 4, D1: 3, D2: 2}))
         (b / ".fh-disabled").touch()
-        slot(6, "api@example.test", "subject-api", type="apiKey", usage=usage(999, {D0: 999}))
+        slot(6, "api@example.com", "subject-api", type="apiKey", usage=usage(999, {D0: 999}))
         r = cli("--count", "2")
         assert r["accounts"] == 4 and r["lifetime_tokens"] is None and not calls("account/read")
         r = cli("--refresh", "--count", "2")
@@ -136,15 +136,15 @@ def test_usage_stats():
         # Corrected totals replace a snapshot, not the historical record for removed accounts.
         shutil.rmtree(home / ".freehand-1")
         shutil.rmtree(home / ".freehand-2")
-        slot(2, "replacement@example.test", "subject-new", usage=usage(50, {D0: 0, D1: 1}))
-        slot(4, "b@example.test", "subject-b", usage=usage(None, {D0: 1, D2: 0}))
+        slot(2, "replacement@example.com", "subject-new", usage=usage(50, {D0: 0, D1: 1}))
+        slot(4, "b@example.com", "subject-b", usage=usage(None, {D0: 1, D2: 0}))
         age()
         r = cli("--refresh")
         assert (r["accounts"], r["current_accounts"], r["lifetime_tokens"], r["states"]["archived"]) == (5,4,350,1)
         assert [day(r, d)["tokens"] for d in (D0, D1, D2)] == [6,14,0]
 
-        slot(4, "b@example.test", "subject-b", error=-32601)
-        slot(2, "replacement@example.test", "subject-new",
+        slot(4, "b@example.com", "subject-b", error=-32601)
+        slot(2, "replacement@example.com", "subject-new",
              usage={"summary": {"lifetimeTokens": True}, "dailyUsageBuckets": [
                  {"startDate": D0, "tokens": 5}, {"startDate": D0, "tokens": 6}]})
         age()
@@ -152,22 +152,22 @@ def test_usage_stats():
         assert r["lifetime_tokens"] == 350 and day(r, D0)["tokens"] == 6
         assert r["states"]["unsupported"] == 1 and r["states"]["unavailable"] == 1
 
-        slot(4, "b@example.test", "subject-b", usage=usage(800000, {D0: 8000}),
-             after_email="wrong@example.test")
-        slot(2, "replacement@example.test", "subject-new", usage=usage(900000, {D0: 9000}),
-             replacement=auth("different@example.test", "subject-different"))
+        slot(4, "b@example.com", "subject-b", usage=usage(800000, {D0: 8000}),
+             after_email="wrong@example.com")
+        slot(2, "replacement@example.com", "subject-new", usage=usage(900000, {D0: 9000}),
+             replacement=auth("different@example.com", "subject-different"))
         age()
         r = cli("--refresh")
         assert r["lifetime_tokens"] == 350 and r["states"]["mismatch"] == 2 and day(r,D0)["tokens"] == 6
 
-        slot(2, "different@example.test", "subject-different", usage=usage(40, {D0: 1}))
-        slot(4, "b@example.test", "subject-b", usage=usage(210, {D0: 2, D1: 5}))
+        slot(2, "different@example.com", "subject-different", usage=usage(40, {D0: 1}))
+        slot(4, "b@example.com", "subject-b", usage=usage(210, {D0: 2, D1: 5}))
         age()
         r = cli("--refresh")
         assert (r["accounts"],r["lifetime_tokens"],day(r,D0)["tokens"]) == (6,400,8)
-        slot(11, "old@example.test", None, usage=usage(66, {D0: 7}))
+        slot(11, "old@example.com", None, usage=usage(66, {D0: 7}))
         assert cli("--refresh")["lifetime_tokens"] == 466
-        slot(11, "old@example.test", "upgraded", usage=usage(70, {D0: 8}))
+        slot(11, "old@example.com", "upgraded", usage=usage(70, {D0: 8}))
         assert cli()["accounts"] == 7 and cli()["lifetime_tokens"] == 466
         age()
         r = cli("--refresh")
@@ -183,8 +183,8 @@ def test_usage_stats():
         assert len(calls("account/read")) == before
         # A provider denial ends this identity's batch. A duplicate profile
         # must not be used to work around a restriction or count it twice.
-        slot(2, "different@example.test", "subject-different", error=403)
-        slot(12, "different@example.test", "subject-different", usage=usage(100000, {D0: 999}))
+        slot(2, "different@example.com", "subject-different", error=403)
+        slot(12, "different@example.com", "subject-different", usage=usage(100000, {D0: 999}))
         age()
         r = cli("--refresh")
         assert r["lifetime_tokens"] == 470 and r["states"]["denied"] == 1
@@ -192,7 +192,7 @@ def test_usage_stats():
         # The app-server may report the same email for two distinct subjects.
         # account/read supplies no stable subject; do not attribute either
         # newly fetched snapshot to the wrong local record.
-        slot(13, "different@example.test", "another-subject", usage=usage(200000, {D0: 990}))
+        slot(13, "different@example.com", "another-subject", usage=usage(200000, {D0: 990}))
         age()
         r = cli("--refresh")
         assert r["accounts"] == 8 and r["lifetime_tokens"] == 470
@@ -205,14 +205,14 @@ def test_usage_stats():
                           "sys.stdout.write('{');sys.stdout.flush();time.sleep(12)\n")
         script = ("import runpy,sys,time; from pathlib import Path; "
                   "f=runpy.run_path(sys.argv[1]); start=time.monotonic()\n"
-                  "try: f['query_codex'](Path.home()/'.freehand-4','b@example.test',start+0.4)\n"
+                  "try: f['query_codex'](Path.home()/'.freehand-4','b@example.com',start+0.4)\n"
                   "except f['RPCError'] as e: assert e.state=='error'\n"
                   "else: raise AssertionError('partial provider response accepted')\n"
                   "assert time.monotonic()-start<2.5")
         subprocess.run([sys.executable, "-c", script, str(CLI)], check=True, env=env, timeout=4)
         assert not Path("/proc", (home / "stalled.pid").read_text()).exists()
         assert all(x not in dbfile.read_bytes() for x in
-                   (b"example.test",b"subject-a",b"SENSITIVE",b"access_token",b"refresh_token"))
+                   (b"example.com",b"subject-a",b"SENSITIVE",b"access_token",b"refresh_token"))
         assert stat.S_IMODE(dbfile.stat().st_mode) == 0o600
         assert stat.S_IMODE(dbfile.parent.stat().st_mode) == 0o700
         print("PASS usage statistics: CLI, registration, deduplication, cross-check, null/correction, archive, relink, lock, denial, partial-frame timeout, privacy")
@@ -220,7 +220,7 @@ def test_usage_stats():
 
 @contextlib.contextmanager
 def fixture():
-    """Independent mock service and cache; no genuine slot/home/provider I/O."""
+    """Independent mock service and cache; no genuine slot, home or provider I/O."""
     with tempfile.TemporaryDirectory(prefix="fh-stats-extra-") as temp:
         home = Path(temp).resolve()
         binary = home / ".local/bin/codex"
@@ -235,7 +235,7 @@ def fixture():
         def slot(n, response):
             p = home / f".freehand-{n}/codex"
             p.mkdir(parents=True, exist_ok=True)
-            email = f"user{n}@example.test"
+            email = f"user{n}@example.com"
             (p.parent / "auth.json").write_text(json.dumps(auth(email, f"subject-{n}")))
             (p / "auth.json").write_text("{}")
             (p / "mock.json").write_text(json.dumps({"email": email, "usage": response}))
@@ -343,13 +343,31 @@ def test_streak_and_current_bucket_freshness():
     print("PASS usage streak: full 370-day history, partial/cached latest bucket, fresh correction, provider fallback, no cross-account streak sum")
 
 
+def test_archive_relink():
+    with fixture() as (home, _, _, slot, cli, age):
+        slot(1, usage(350, {D0: 12}))
+        original = cli("--refresh")
+        assert original["accounts"] == 1 and original["lifetime_tokens"] == 350
+        renamed = home / ".freehand-18"
+        (home / ".freehand-1").rename(home / "removed")
+        saved = cli()
+        assert saved["states"]["archived"] == 1 and saved["current_accounts"] == 0
+        assert saved["lifetime_tokens"] == 350 and saved["days"][-1]["tokens"] == 12
+        (home / "removed").rename(renamed)
+        age()
+        back = cli("--refresh")
+        assert back["accounts"] == back["current_accounts"] == 1
+        assert back["lifetime_tokens"] == 350 and back["days"][-1]["tokens"] == 12
+    print("PASS deleted slot archived; same account in another slot restores totals once")
+
+
 def test_old_cache_migration():
     with fixture() as (_, _, dbfile, slot, cli, _):
         slot(1, usage(75, {D0: 6}))
         dbfile.parent.mkdir(parents=True)
         who = hashlib.sha256(json.dumps(["subject", "https://fake.test", "subject-1"],
                                         separators=(",", ":")).encode()).hexdigest()
-        email = hashlib.sha256(json.dumps(["email", "user1@example.test"],
+        email = hashlib.sha256(json.dumps(["email", "user1@example.com"],
                                           separators=(",", ":")).encode()).hexdigest()
         now = time.time()
         with sqlite3.connect(dbfile) as db:
@@ -408,5 +426,6 @@ def test_busy_slots_do_not_starve_healthy_account():
 if __name__ == "__main__":
     test_usage_stats()
     test_streak_and_current_bucket_freshness()
+    test_archive_relink()
     test_old_cache_migration()
     test_busy_slots_do_not_starve_healthy_account()

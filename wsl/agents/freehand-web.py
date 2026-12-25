@@ -35,6 +35,11 @@ def web(pending, common):
     def row(hub, info):
         data = original_row(hub, info)
         data["fhOrigin"] = info.get("fh_origin") or (info.get("meta") or {}).get("fh_slot")
+        if common and data.get('busy'):
+            # Native sidebar refresh, no controller creation, quota or conversation reads.
+            c = hub.controllers.get(info['id'])
+            if c and shared(c.dir) and auto_chat.sidebar_auto(c.dir, c.agent.cfg):
+                data['fhAutoWorking'] = True
         return data
 
     server.Hub.row = row
@@ -234,6 +239,12 @@ def web(pending, common):
     app += "\n" + (ROOT / "transfer.js").read_text()
     if common:
         app += "\n" + (ROOT / "auto_chat.js").read_text().replace('FH_ACTIVE_SLOT',str(slot()))
+        marker = '    dot.title = s.busy ? "working" : "finished since you last looked";'
+        app = inject(app, marker, marker + """
+    if (s.busy && s.fhAutoWorking) {
+      dot.classList.add('fh-auto-running');
+      dot.title = 'Авто · в работе';
+    }""")
     app = inject(
         app, "function show(ev) {", "function show(ev) {\n  if (!view.replaying) fhPulseEvent(ev);"
     )

@@ -427,27 +427,27 @@ def refresh_one(entries, deadline):
 
 
 def persist(db, key, state, data, now, today):
+    # Caller owns one short transaction for the completed batch.
     lifetime, buckets, streak = parse_snapshot(data, today) if data is not None else (None, None, None)
     if state == "ok":
         state = "ok" if lifetime is not None and buckets is not None and today.isoformat() in buckets else (
             "partial" if lifetime is not None or buckets is not None or streak is not None else "unavailable")
-    with db:
-        db.execute("UPDATE accounts SET last_attempt=?, last_scan=?, state=? WHERE id=?", (now, now, state, key))
-        if lifetime is not None:
-            db.execute("UPDATE accounts SET lifetime_tokens=?, lifetime_seen=? WHERE id=?", (lifetime, now, key))
-        if buckets is not None:
-            # Daily buckets are snapshots, not increments. Upsert corrections
-            # (including decreases) but never erase dates omitted by the service.
-            db.executemany(
-                "INSERT INTO days(account,date,tokens,seen) VALUES(?,?,?,?) "
-                "ON CONFLICT(account,date) DO UPDATE SET tokens=excluded.tokens,seen=excluded.seen",
-                ((key, day, tokens, now) for day, tokens in buckets.items()),
-            )
-            db.execute("UPDATE accounts SET days_seen=? WHERE id=?", (now, key))
-        if streak is not None:
-            db.execute("UPDATE accounts SET streak_days=?, streak_seen=? WHERE id=?", (streak, now, key))
-        if lifetime is not None or buckets is not None or streak is not None:
-            db.execute("UPDATE accounts SET last_seen=? WHERE id=?", (now, key))
+    db.execute("UPDATE accounts SET last_attempt=?, last_scan=?, state=? WHERE id=?", (now, now, state, key))
+    if lifetime is not None:
+        db.execute("UPDATE accounts SET lifetime_tokens=?, lifetime_seen=? WHERE id=?", (lifetime, now, key))
+    if buckets is not None:
+        # Daily buckets are snapshots, not increments. Upsert corrections
+        # (including decreases) but never erase dates omitted by the service.
+        db.executemany(
+            "INSERT INTO days(account,date,tokens,seen) VALUES(?,?,?,?) "
+            "ON CONFLICT(account,date) DO UPDATE SET tokens=excluded.tokens,seen=excluded.seen",
+            ((key, day, tokens, now) for day, tokens in buckets.items()),
+        )
+        db.execute("UPDATE accounts SET days_seen=? WHERE id=?", (now, key))
+    if streak is not None:
+        db.execute("UPDATE accounts SET streak_days=?, streak_seen=? WHERE id=?", (streak, now, key))
+    if lifetime is not None or buckets is not None or streak is not None:
+        db.execute("UPDATE accounts SET last_seen=? WHERE id=?", (now, key))
 
 
 def refresh(db, groups, today):
@@ -462,6 +462,7 @@ def refresh(db, groups, today):
             now = time.time()
             rows = {r["id"]: r for r in db.execute("SELECT * FROM accounts")}
             due = []
+            updates = []
             for key, entries in groups.items():
                 row = rows[key]
                 delay = 3600 if row["state"] == "unsupported" else REFRESH_S
@@ -469,7 +470,7 @@ def refresh(db, groups, today):
                              for _, folder, _ in entries)
                 if not linked:
                     if row["state"] != "unlinked":
-                        persist(db, key, "unlinked", None, now, today)
+                        updates.append((key, "unlinked", None, now))
                     continue
                 # Separate a scheduler scan from a provider attempt. A busy
                 # local slot gets a short backoff/fair queue position, without
@@ -485,7 +486,7 @@ def refresh(db, groups, today):
                         (row["email_hash"],),
                     ).fetchone()[0] if row["email_hash"] else 0
                     if known > 1:
-                        persist(db, key, "mismatch", None, now, today)
+                        updates.append((key, "mismatch", None, now))
                         continue
                     due.append((key, entries, scanned or attempted or 0))
             due.sort(key=lambda item: item[2])
@@ -494,11 +495,15 @@ def refresh(db, groups, today):
                 pending = {pool.submit(refresh_one, entries, deadline): key for key, entries, _ in due[:MAX_BATCH]}
                 for future in concurrent.futures.as_completed(pending):
                     state, data = future.result()
-                    if state != "busy":
-                        persist(db, pending[future], state, data, time.time(), today)
+                    updates.append((pending[future], state, data, time.time()))
+            # Never hold a SQLite write lock across a remote call. Publish all
+            # results at once instead of syncing the WSL disk once per slot.
+            with db:
+                for key, state, data, observed in updates:
+                    if state == "busy":
+                        db.execute("UPDATE accounts SET last_scan=? WHERE id=?", (observed, key))
                     else:
-                        with db:
-                            db.execute("UPDATE accounts SET last_scan=? WHERE id=?", (time.time(), pending[future]))
+                        persist(db, key, state, data, observed, today)
             return False
     except BlockingIOError:
         return True

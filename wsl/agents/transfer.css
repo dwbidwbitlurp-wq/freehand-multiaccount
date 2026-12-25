@@ -116,6 +116,9 @@ dialog.fh-routing:has(.fh-route-advanced[open]){width:min(540px,calc(100vw - 20p
 .fh-auto-advanced-head{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center}
 .fh-auto-scope{font-size:11px;background:var(--fill);color:var(--soft);border:1px solid var(--hair);border-radius:20px;padding:5px 8px;white-space:nowrap}
 .fh-auto-consent{font-size:12px;color:var(--soft);line-height:1.45;margin:12px 0 0}
+/* Closed <details> uses content-visibility in Chromium. Keep layout,
+   focus and accessibility queries consistent across browser versions. */
+.fh-route-advanced:not([open])>:not(summary){display:none!important}
 .fh-route-advanced{margin-top:6px;border-top:1px solid var(--hair)}
 .fh-route-advanced>summary{font-size:13px;font-weight:550;cursor:pointer;color:var(--soft);padding:12px 2px 4px;text-align:center;width:100%;list-style:none}
 .fh-route-advanced>summary::-webkit-details-marker{display:none}
@@ -135,3 +138,78 @@ dialog.fh-routing:has(.fh-route-advanced[open]){width:min(540px,calc(100vw - 20p
   .fh-auto-card[data-mode=auto] .fh-auto-power:enabled{animation:none}
 }
 @media(forced-colors:active){.fh-auto-card[data-mode=auto] .fh-auto-power:enabled{background:ButtonFace;color:ButtonText;border:1px solid ButtonText}}
+
+/* The action remains a native button: the moving layers cannot catch clicks. */
+.fh-auto-power-actions .fh-auto-power{position:relative;isolation:isolate;overflow:hidden;letter-spacing:.01em}
+.fh-auto-card .fh-enable:enabled{
+  color:white;border:1px solid #ffffff20;background:linear-gradient(112deg,#282558,#414694 54%,#135967);
+  box-shadow:inset 0 1px #ffffff18,0 3px 10px #1010321c;
+}
+.fh-auto-card .fh-enable:enabled:is(:hover,:focus-visible){background:linear-gradient(112deg,#393682,#4747a0 54%,#116776)}
+.fh-auto-card[data-mode=auto] .fh-auto-power:enabled{box-shadow:inset 0 1px #ffffff20,0 0 16px #2dd4bf27}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none){
+  .fh-auto-power:enabled::before,.fh-auto-power:enabled::after{
+    content:'';position:absolute;inset:0 -55%;z-index:-1;pointer-events:none;opacity:0;
+    mask-image:linear-gradient(90deg,transparent 25%,#000 29% 35%,transparent 44% 56%,#000 65% 71%,transparent 75%);
+    background-image:radial-gradient(circle at 8px 8px,#ecfbff 1px,transparent 1.65px),
+      radial-gradient(circle at 42px 32px,#7effec 1.2px,transparent 2px),radial-gradient(circle at 74px 18px,#cacedb 1px,transparent 1.5px);
+    background-size:98px 47px;transition:opacity .28s;
+  }
+  .fh-auto-power:enabled::after{background-size:139px 55px;background-position:20px 11px}
+  .fh-auto-card .fh-enable:enabled:is(:hover,:focus-visible)::before{opacity:.94;animation:fh-spark-stream 1.3s cubic-bezier(.5,0,.8,.55) infinite}
+  .fh-auto-card .fh-enable:enabled:is(:hover,:focus-visible)::after{opacity:.68;animation:fh-spark-wake .94s linear infinite}
+  .fh-auto-card[data-mode=auto] .fh-auto-power:enabled::after{opacity:.42;animation:fh-spark-wake 8s linear infinite}
+}
+@keyframes fh-spark-stream{to{background-position:98px 0}}
+@keyframes fh-spark-wake{to{background-position:159px 11px}}
+@media(forced-colors:active){.fh-auto-card .fh-enable:enabled{color:ButtonText;background:ButtonFace;border:1px solid ButtonText;box-shadow:none}}
+/* Expanded state: keep the current profile, selected reserves and waiting
+   policy visually separate. Meter columns stay aligned even in narrow views. */
+.fh-routing:has(.fh-route-advanced[open]) .fh-auto-card{margin:12px 0}
+.fh-route-advanced[open] .fh-route-primary{background:color-mix(in srgb,var(--accent) 7%,var(--raised));border:1px solid color-mix(in srgb,var(--accent) 19%,var(--hair));margin-top:10px;padding-block:12px}
+.fh-route-advanced[open] .fh-route-queue{margin-block:5px;row-gap:5px}
+.fh-route-advanced .fh-order{border-radius:13px;scrollbar-width:thin}
+.fh-route-advanced .fh-meter .fh-reset{margin-top:2px}
+.fh-route-advanced .fh-route-line .fh-quota[data-level=empty]{color:light-dark(#a01e3b,#ffa3b2)}
+.fh-route-advanced .fh-route-line:has(input:checked) .fh-quota[data-level=ok]{color:light-dark(#08624c,#86e1c6)}
+.fh-route-advanced .fh-route-line:has(input:checked){background:color-mix(in srgb,var(--accent) 4%,transparent)}
+.fh-route-advanced .fh-route-line[data-ready=true] .fh-identity b{display:inline-flex;align-items:center;gap:6px}
+.fh-route-advanced .fh-route-line[data-ready=true] .fh-identity b::before{content:'';flex:none;width:6px;height:6px;border-radius:50%;background:light-dark(#108664,#5cd1ab)}
+.fh-route-advanced .fh-cycle{padding-top:12px;border-top:1px solid var(--hair);margin-top:14px}
+.fh-route-advanced .fh-route-warning:not([hidden]){padding:9px 11px;background:var(--fill);border-radius:10px}
+.fh-route-advanced .fh-auto-consent{color:var(--soft);font-size:11.5px;margin:9px 0}
+.fh-route-advanced .fh-route-guide{margin:0}
+.fh-route-advanced .fh-route-meta{margin-top:7px}
+.fh-route-advanced .fh-identity{min-width:0}
+.fh-routing .fh-route-actions:empty{display:none}
+.fh-routing .fh-route-primary .fh-identity{column-gap:4px}
+@media(max-width:470px){.fh-route-advanced .fh-order{--move:24px}.fh-route-advanced .fh-route-line[data-ready=true] .fh-identity b::before{display:none}}
+.fh-route-advanced{container-type:inline-size}
+@container (max-width:400px){
+  .fh-route-advanced .fh-order{--meter:clamp(46px,18cqw,65px);--move:23px;--gap:2px}
+  .fh-route-advanced :is(.fh-route-head,.fh-route-line){padding-inline:4px;font-size:12px}
+  .fh-route-advanced .fh-route-head .fh-sort{padding-inline:1px;font-size:11px}
+  .fh-route-advanced .fh-identity{padding-left:0;column-gap:2px}
+  .fh-route-advanced .fh-route-line[data-ready=true] .fh-identity b::before{display:none}
+  .fh-route-advanced .fh-route-primary{--meter:54px;padding-inline:7px}
+  .fh-route-advanced .fh-identity .fh-cache{font-size:10px}
+  .fh-route-advanced .fh-meter .fh-reset{font-size:10px}
+  .fh-route-advanced .fh-route-line label{min-width:0}
+  .fh-route-advanced .fh-interval{max-width:100%;font-size:12px}
+}
+
+/* Only busy shared chats. Leave drafts, unread and plain working dots native. */
+#sessions .row .dot.working.fh-auto-running{
+  position:absolute;background:light-dark(#087f70,#65f6cf);box-shadow:0 0 7px #16c8aa77;animation:none;
+}
+#sessions .row .dot.working.fh-auto-running::after{
+  content:'';position:absolute;inset:-3px;border-radius:50%;pointer-events:none;
+  background:conic-gradient(transparent 8%,#20cfa9 45%,#7795ff 75%,transparent 93%);
+  mask:radial-gradient(closest-side,transparent 71%,#000 76%);
+}
+@media (prefers-reduced-motion:no-preference){
+  #sessions .row .dot.working.fh-auto-running::after{
+    animation:fh-queue-ring 2.6s linear infinite;animation-delay:inherit;
+  }
+}
+@keyframes fh-queue-ring{to{transform:rotate(1turn)}}
