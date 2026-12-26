@@ -2244,15 +2244,22 @@ def run(home):
             time.sleep(0.15)
             cache(1, 7, week=84, age=0)
             cur_done.set()
+        def wait_usage_idle(chat_dir, *slot_nums):
+            dl = time.monotonic() + 2.5
+            while time.monotonic() < dl:
+                with ac._lock:
+                    if not any(
+                        k in ac._pending
+                        for n in slot_nums
+                        for k in (n, ("usage", chat_dir, n))
+                    ):
+                        return
+                time.sleep(0.02)
+
         with patch.object(ac, "refresh", pulse_race_refresh):
             ac.pulse(c_stab)
             assert cur_done.wait(3), "pulse did not finish cur refresh"
-        deadline_p = time.monotonic() + 2
-        while time.monotonic() < deadline_p:
-            with ac._lock:
-                if 1 not in ac._pending and 2 not in ac._pending:
-                    break
-            time.sleep(0.02)
+        wait_usage_idle(c_stab, 1, 2)
         assert ac.load(c_stab)["current"] == 1, ac.load(c_stab)
         # warm_live=False at age=65s (not fresh_ok): call_model() refreshes before step() too!
         cache(1, 7, week=84, age=25)
@@ -2325,11 +2332,7 @@ def run(home):
             deadline_ls = time.monotonic() + 2
             while time.monotonic() < deadline_ls and len(calls_lockskip) < 2:
                 time.sleep(0.02)
-            while time.monotonic() < deadline_ls:
-                with ac._lock:
-                    if 1 not in ac._pending and 2 not in ac._pending:
-                        break
-                time.sleep(0.02)
+            wait_usage_idle(c_stab, 1, 2)
         assert len(calls_lockskip) == 2 and ac.load(c_stab)["current"] == 1, (calls_lockskip, ac.load(c_stab))
         # Malformed self-referencing symlink at .fh-auto-check must not suppress step() in pulse().
         bad_stamp = ac.slot_home(1) / ".fh-auto-check"
@@ -2342,12 +2345,7 @@ def run(home):
             with patch.object(ac, "refresh", lambda n, key: (cache(n, None, "error") if n == 1 else None, done_bad.set() if n == 1 else None)):
                 ac.pulse(c_stab)
                 assert done_bad.wait(2)
-            deadline_b = time.monotonic() + 2
-            while time.monotonic() < deadline_b:
-                with ac._lock:
-                    if 1 not in ac._pending and 2 not in ac._pending:
-                        break
-                time.sleep(0.02)
+            wait_usage_idle(c_stab, 1, 2)
             assert ac.load(c_stab)["current"] == 2, ac.load(c_stab)
         finally:
             bad_stamp.unlink(missing_ok=True)
@@ -2407,7 +2405,317 @@ def run(home):
             st_sr2 = ac.load(c_stab)
             assert ac.waiting(st_sr2) and st_sr2["next_check"] >= st_sr1["next_check"] + 300, st_sr2
 
-        print("PASS: verified_only 20-70% stability, TTL vs low-water guard, no unknown 5m lockout, cache revival (step+waiting), warm signal pre-refresh, lock-skip stamp safety, short retry, real quota still guarded")
+        # K. Studio manual refresh / Codex JWT renewal rewrites codex/auth.json BEFORE
+        #    limits-cache.json is written -> read_cached_limits() returns state="pending"
+        #    briefly while refresh.lock OR .limits-link.lock is held. Neither pulse()
+        #    (even with recent <10s .fh-auto-check!) nor call_model() may evict a healthy 76% account!
+        orig_codex1 = (ac.slot_home(1) / "codex/auth.json").read_bytes()
+        orig_codex2 = (ac.slot_home(2) / "codex/auth.json").read_bytes()
+        try:
+            cache(1, 76, week=81, age=2)
+            cache(2, 73, week=80, age=2)
+            with ac.edit(c_stab) as st:
+                st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v, priority="auto")
+                st.pop("warm_live", None)
+            # K1: refresh.lock held by Studio while codex/auth.json is rewritten (recent 2s stamp!).
+            old_sig1 = ac._codex_auth_stamp(ac.slot_home(1))
+            (ac.slot_home(1) / ".fh-auto-check").write_text(f"{time.time() - 2.0}\n{old_sig1}", encoding="utf-8")
+            time.sleep(0.02)
+            (ac.slot_home(1) / "codex/auth.json").write_text('{"refreshed": 1}', encoding="utf-8")
+            assert ac.profile(1)["status"] == "pending", ac.profile(1)
+            lh_k = (config / "refresh.lock").open("a+")
+            _fcntl.flock(lh_k, _fcntl.LOCK_EX)
+            def studio_finish_k():
+                try:
+                    time.sleep(0.35)
+                    cache(1, 76, week=81, age=0)
+                finally:
+                    _fcntl.flock(lh_k, _fcntl.LOCK_UN)
+                    lh_k.close()
+            tk = threading.Thread(target=studio_finish_k, daemon=True)
+            tk.start()
+            try:
+                for _ in range(5):
+                    ac.pulse(c_stab)
+                    time.sleep(0.04)
+            finally:
+                tk.join(5)
+            wait_usage_idle(c_stab, 1, 2)
+            st_k1 = ac.load(c_stab)
+            assert st_k1["current"] == 1 and not st_k1["spent"] and not st_k1["holds"], st_k1
+
+            # K2: Live call_model() during the same pending window waits for Studio and stays on slot 1!
+            old_sig1b = ac._codex_auth_stamp(ac.slot_home(1))
+            (ac.slot_home(1) / ".fh-auto-check").write_text(f"{time.time() - 2.0}\n{old_sig1b}", encoding="utf-8")
+            time.sleep(0.02)
+            (ac.slot_home(1) / "codex/auth.json").write_text('{"refreshed": 2}', encoding="utf-8")
+            assert ac.profile(1)["status"] == "pending"
+            lh_k2 = (config / "refresh.lock").open("a+")
+            _fcntl.flock(lh_k2, _fcntl.LOCK_EX)
+            def studio_finish_k2():
+                try:
+                    time.sleep(0.3)
+                    cache(1, 76, week=81, age=0)
+                finally:
+                    _fcntl.flock(lh_k2, _fcntl.LOCK_UN)
+                    lh_k2.close()
+            tk2 = threading.Thread(target=studio_finish_k2, daemon=True)
+            tk2.start()
+            ag_k = fake_agent(c_stab, 0x617)
+            sent_k = []
+            ag_k._send_request = lambda tok, kind: sent_k.append(tok) or {"model": "m", "output": []}
+            try:
+                ag_k.call_model()
+            finally:
+                tk2.join(5)
+            assert sent_k == ["demo_1"] and ac.load(c_stab)["current"] == 1 and not ac.load(c_stab)["holds"], (sent_k, ac.load(c_stab))
+
+            # K3: .limits-link.lock held WITHOUT refresh.lock (fh-slots-json --fresh / fh-status):
+            #     both pulse() and call_model() wait on .limits-link.lock WITHOUT holding refresh.lock,
+            #     and stay on slot 1!
+            old_sig1c = ac._codex_auth_stamp(ac.slot_home(1))
+            (ac.slot_home(1) / ".fh-auto-check").write_text(f"{time.time() - 2.0}\n{old_sig1c}", encoding="utf-8")
+            time.sleep(0.02)
+            (ac.slot_home(1) / "codex/auth.json").write_text('{"refreshed": 22}', encoding="utf-8")
+            assert ac.profile(1)["status"] == "pending"
+            ll_k3 = (ac.slot_home(1) / ".limits-link.lock").open("a+")
+            _fcntl.flock(ll_k3, _fcntl.LOCK_EX)
+            menu_lock_free = []
+            def cli_fresh_finish():
+                try:
+                    time.sleep(0.2)
+                    # Verify refresh.lock is NOT held while pulse()/call_model() wait on .limits-link.lock!
+                    with (config / "refresh.lock").open("a+") as mf:
+                        try:
+                            _fcntl.flock(mf, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                            menu_lock_free.append(True)
+                            _fcntl.flock(mf, _fcntl.LOCK_UN)
+                        except BlockingIOError:
+                            menu_lock_free.append(False)
+                    time.sleep(0.1)
+                    cache(1, 76, week=81, age=0)
+                finally:
+                    _fcntl.flock(ll_k3, _fcntl.LOCK_UN)
+                    ll_k3.close()
+            tk3 = threading.Thread(target=cli_fresh_finish, daemon=True)
+            tk3.start()
+            sent_k3b = []
+            ag_k._send_request = lambda tok, kind: sent_k3b.append(tok) or {"model": "m", "output": []}
+            try:
+                ac.pulse(c_stab)
+                ag_k.call_model()
+            finally:
+                tk3.join(5)
+            wait_usage_idle(c_stab, 1, 2)
+            assert menu_lock_free == [True], "waiting on .limits-link.lock blocked refresh.lock!"
+            assert sent_k3b == ["demo_1"] and ac.load(c_stab)["current"] == 1 and not ac.load(c_stab)["holds"], (sent_k3b, ac.load(c_stab))
+
+            # K4: Unlocked refresh.lock + recent <10s stamp + newer codex/auth.json (pending):
+            #     fetch_codex_limits ACTUALLY runs ONCE, and a second immediate call with unchanged
+            #     codex/auth.json (even if disk cache stayed pending!) IS throttled (no spam!).
+            old_sig1d = ac._codex_auth_stamp(ac.slot_home(1))
+            (ac.slot_home(1) / ".fh-auto-check").write_text(f"{time.time() - 2.0}\n{old_sig1d}", encoding="utf-8")
+            time.sleep(0.02)
+            (ac.slot_home(1) / "codex/auth.json").write_text('{"refreshed": 23}', encoding="utf-8")
+            assert ac.profile(1)["status"] == "pending"
+            probes_k4 = []
+            def stay_pending(folder, **kw):
+                probes_k4.append(folder)
+                return {"state": "error", "checked": time.time(), "stale": True}
+            with patch.dict(ac.limits(), fetch_codex_limits=stay_pending):
+                ac.refresh(1, key1)
+                ac.refresh(1, key1)  # unchanged codex/auth.json -> throttled!
+            assert len(probes_k4) == 1, probes_k4
+            # Bug 1C check: Studio batch_started 15s ago with checked 1s ago skips redundant Codex probe!
+            cache(1, 76, week=81, age=1)
+            lc1 = ac.slot_home(1) / "limits-cache.json"
+            rec_b = json.loads(lc1.read_bytes())
+            rec_b["batch_started"] = time.time() - 15
+            ac.atomic(lc1, rec_b)
+            with patch.dict(ac.limits(), fetch_codex_limits=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("batch_started defeated checked fast-path"))):
+                ac.refresh(1, key1)
+
+            # K5: Genuine permanent pending (refresh does NOT recover ok) STILL switches cleanly to slot 2!
+            cache(1, None, "pending")
+            cache(2, 73, week=80, age=2)
+            sent_k5 = []
+            ag_k._send_request = lambda tok, kind: sent_k5.append(tok) or {"model": "m", "output": []}
+            with patch.object(ac, "refresh", lambda n, key: None):
+                ag_k.call_model()
+            assert sent_k5 == ["demo_2"] and ac.load(c_stab)["current"] == 2 and ac.load(c_stab)["holds"]["1"]["reason"] == "unknown"
+
+            # L. Unlinked skip guard: 5 concurrent workers rotating from exhausted slot 1 while
+            #    metered slot 2 is momentarily pending -> ALL 5 dispatch to demo_2, ZERO to demo_4!
+            cache(1, 1, week=81, age=2)
+            cache(2, 76, week=80, age=2)
+            with ac.edit(c_stab) as st:
+                st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v, priority="auto")
+                st.pop("warm_live", None)
+            time.sleep(0.02)
+            (ac.slot_home(2) / "codex/auth.json").write_text('{"refreshed": 3}', encoding="utf-8")
+            assert ac.profile(2)["status"] == "pending"
+            lh_l = (config / "refresh.lock").open("a+")
+            _fcntl.flock(lh_l, _fcntl.LOCK_EX)
+            def studio_finish_l():
+                try:
+                    time.sleep(0.3)
+                    cache(2, 76, week=80, age=0)
+                finally:
+                    _fcntl.flock(lh_l, _fcntl.LOCK_UN)
+                    lh_l.close()
+            tl = threading.Thread(target=studio_finish_l, daemon=True)
+            tl.start()
+            workers_l = [fake_agent(c_stab, 0x620 + i) for i in range(5)]
+            sent_l = []
+            for wl in workers_l:
+                wl.meta["fh_api_slot"] = 1
+                wl._send_request = lambda tok, kind: sent_l.append(tok) or {"model": "m", "output": []}
+            try:
+                with ThreadPoolExecutor(5) as pool:
+                    futs = [pool.submit(wl.call_model) for wl in workers_l]
+                    for f in futs:
+                        f.result(timeout=5)
+            finally:
+                tl.join(5)
+            st_l = ac.load(c_stab)
+            assert sent_l == ["demo_2"] * 5 and st_l["current"] == 2 and 4 not in st_l["spent"], (sent_l, st_l)
+
+            # L2: pulse() rotates 1 -> 4 during pending window, Studio finishes slot 2 BEFORE call_model():
+            #     call_model() sees already-ready metered slot 2 and switches without sending on slot 4!
+            cache(1, 1, week=81, age=2)
+            cache(2, 76, week=80, age=0)
+            with ac.edit(c_stab) as st:
+                st.update(current=4, spent=[1], holds={"1": {"reason": "five", "since": time.time() - 5, "windows": ["five_hour"]}}, warm=None, order=order_v, priority="auto")
+            ag_l2 = fake_agent(c_stab, 0x626)
+            ag_l2.meta["fh_api_slot"] = 1
+            sent_l2 = []
+            ag_l2._send_request = lambda tok, kind: sent_l2.append(tok) or {"model": "m", "output": []}
+            with patch.object(ac, "refresh", side_effect=AssertionError("already-ready slot 2 needs no refresh")):
+                ag_l2.call_model()
+            assert sent_l2 == ["demo_2"] and ac.load(c_stab)["current"] == 2, (sent_l2, ac.load(c_stab))
+
+            # L3: Already-working unlinked slot 4 (fh_api_slot==4) OR explicit unlinked anchor
+            #     (home==4, spent==[]) is NOT hijacked mid-conversation, whereas a new chat on
+            #     home==1 that fell through apply_policy to current=4 during pending DOES rescue slot 1/2!
+            cache(1, 76, week=81, age=90)
+            cache(2, 76, week=80, age=90)
+            with ac.edit(c_stab) as st:
+                st.update(current=4, spent=[], holds={}, warm=None, order=order_v, priority="auto")
+            ag_l3 = fake_agent(c_stab, 0x627)
+            ag_l3.meta["fh_api_slot"] = 4
+            sent_l3 = []
+            ag_l3._send_request = lambda tok, kind: sent_l3.append(tok) or {"model": "m", "output": []}
+            with patch.object(ac, "refresh", side_effect=AssertionError("working unlinked slot must not be hijacked")):
+                ag_l3.call_model()
+            assert sent_l3 == ["demo_4"] and ac.load(c_stab)["current"] == 4
+            # Explicit primary unlinked anchor (home==4, spent==[], no prior fh_api_slot) is also preserved:
+            with patch.dict(os.environ, {"FH_SLOT": "4", "FREEHAND_HOME": str(ac.slot_home(4))}):
+                ag_l3b = fake_agent(c_stab, 0x630)
+                sent_l3b = []
+                ag_l3b._send_request = lambda tok, kind: sent_l3b.append(tok) or {"model": "m", "output": []}
+                with patch.object(ac, "refresh", side_effect=AssertionError("primary unlinked anchor must not be hijacked")):
+                    ag_l3b.call_model()
+                assert sent_l3b == ["demo_4"] and ac.load(c_stab)["current"] == 4
+            # New chat on home==1 where apply_policy fell through to current=4 (spent==[]) while slot 1 was stale:
+            ag_l3c = fake_agent(c_stab, 0x631)
+            sent_l3c = []
+            ag_l3c._send_request = lambda tok, kind: sent_l3c.append(tok) or {"model": "m", "output": []}
+            with patch.object(ac, "refresh", lambda n, key: cache(n, 76, week=81, age=0)):
+                ag_l3c.call_model()
+            assert sent_l3c == ["demo_1"] and ac.load(c_stab)["current"] == 1, (sent_l3c, ac.load(c_stab))
+
+            # L4: Expired service_pause on unlinked slot 4 must NOT be hijacked or leave dangling service_pause!
+            with ac.edit(c_stab) as st:
+                st.update(
+                    current=4,
+                    spent=[1],
+                    holds={"1": {"reason": "five", "since": time.time() - 400, "windows": ["five_hour"]}},
+                    service_pause={"slot": 4, "status": 0, "until": time.time() - 10, "key": order_v[2]["key"]},
+                    warm=None,
+                    order=order_v,
+                    priority="auto",
+                )
+            ag_l4 = fake_agent(c_stab, 0x628)
+            ag_l4.meta["fh_api_slot"] = 1
+            sent_l4 = []
+            ag_l4._send_request = lambda tok, kind: sent_l4.append(tok) or {"model": "m", "output": []}
+            with patch.object(ac, "refresh", side_effect=AssertionError("expired service_pause must recover on original slot")):
+                ag_l4.call_model()
+            assert sent_l4 == ["demo_4"] and "service_pause" not in ac.load(c_stab), (sent_l4, ac.load(c_stab))
+
+            # L5: Manual priority respects explicit unlinked slot before stale metered slot.
+            with ac.edit(c_stab) as st:
+                st.update(current=4, spent=[1], holds={}, warm=None, order=[order_v[2], order_v[1]], priority="manual")
+            ag_l5 = fake_agent(c_stab, 0x629)
+            ag_l5.meta["fh_api_slot"] = 1
+            sent_lm = []
+            ag_l5._send_request = lambda tok, kind: sent_lm.append(tok) or {"model": "m", "output": []}
+            with patch.object(ac, "refresh", side_effect=AssertionError("manual unlinked must not probe later metered slot")):
+                ag_l5.call_model()
+            assert sent_lm == ["demo_4"]
+
+            # M. Stale warm (warm_live=True) surviving 5h quota reset to 100%/80% at age=25s
+            #    clears warm and stays on slot 1 without redundant refresh or reason="signal"!
+            cache(1, 9, week=80, age=5)
+            cache(2, 70, week=80, age=5)
+            with ac.edit(c_stab) as st:
+                st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v, priority="auto")
+                st.pop("warm_live", None)
+            st_m1 = ac.step(c_stab)
+            assert st_m1["warm"] == 2 and st_m1.get("warm_live") is True
+            cache(1, 100, week=80, age=25)
+            assert ac._cur_needs_refresh(ac.load(c_stab), 1) == (None, None)
+            st_m2 = ac.step(c_stab)
+            assert st_m2["current"] == 1 and st_m2["warm"] is None and not st_m2["holds"], st_m2
+
+            # N. Security & threshold invariants: _cur_needs_refresh MUST return None on <=2% 5h,
+            #    <=1% week, throttled, banned, disabled, mismatch; symlink/FIFO safe in _codex_auth_stamp & _read_stamp_info.
+            with ac.edit(c_stab) as st:
+                st.update(current=1, spent=[], holds={}, warm=None, order=order_v, priority="auto")
+            for bad_case in [
+                lambda: cache(1, 2, week=80, age=25),
+                lambda: cache(1, 80, week=1, age=25),
+                lambda: cache(1, None, "throttled"),
+                lambda: cache(1, None, "banned"),
+                lambda: cache(1, None, "mismatch"),
+            ]:
+                bad_case()
+                assert ac._cur_needs_refresh(ac.load(c_stab), 1) == (None, None)
+            dis_m = ac.slot_home(1) / ".fh-disabled"
+            dis_m.touch()
+            try:
+                cache(1, 76, week=80, age=75)
+                assert ac._cur_needs_refresh(ac.load(c_stab), 1) == (None, None)
+            finally:
+                dis_m.unlink(missing_ok=True)
+            # Symlink & FIFO safety for _codex_auth_stamp and _read_stamp_info
+            sym_folder = home / ".sym-slot-test"
+            sym_folder.symlink_to(ac.slot_home(1))
+            try:
+                assert ac._codex_auth_stamp(sym_folder) is None
+                assert ac._read_stamp_info(sym_folder) == (0.0, None)
+            finally:
+                sym_folder.unlink(missing_ok=True)
+            fifo_dir = home / ".fifo-slot-test"
+            (fifo_dir / "codex").mkdir(parents=True)
+            os.mkfifo(fifo_dir / "codex/auth.json")
+            os.mkfifo(fifo_dir / ".fh-auto-check")
+            try:
+                t_sec = time.monotonic()
+                assert ac._codex_auth_stamp(fifo_dir) is None
+                assert ac._read_stamp_info(fifo_dir) == (0.0, None)
+                assert time.monotonic() - t_sec < 0.5
+            finally:
+                shutil.rmtree(fifo_dir, ignore_errors=True)
+        finally:
+            (ac.slot_home(1) / "codex/auth.json").write_bytes(orig_codex1)
+            (ac.slot_home(2) / "codex/auth.json").write_bytes(orig_codex2)
+            cache(1, 80, week=80, age=0)
+            cache(2, 80, week=80, age=0)
+            (ac.slot_home(1) / ".fh-auto-check").unlink(missing_ok=True)
+            (ac.slot_home(2) / ".fh-auto-check").unlink(missing_ok=True)
+
+        print("PASS: verified_only 20-70% stability, TTL vs low-water guard, no unknown 5m lockout, cache revival (step+waiting), warm signal pre-refresh, lock-skip stamp safety, short retry, pending/codex-auth-refresh + .limits-link.lock immunity, 5-worker unlinked skip guard, warm-reset clear, real quota still guarded")
 
     regression_meter_stability()
 

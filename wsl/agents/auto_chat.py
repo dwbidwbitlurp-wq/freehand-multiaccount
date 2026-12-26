@@ -884,6 +884,15 @@ def step(
             reason = "unavailable"
         elif entering and p.get("week") is not None and p["week"] < WEEK_ENTER:
             reason = "skip_week"
+        elif fresh_ok and not low_windows(p) and (
+            not ready or not any(p.get(w) is None for w in watched)
+        ):
+            st["warm"] = None
+            st.pop("warm_windows", None)
+            st.pop("warm_live", None)
+            if st.get("reason") in ("blocked", "low", "reserve", "checking"):
+                st["reason"] = "active"
+            return st
         elif ready and (
             (not p["signal"] if st.get("warm_live", True) else not fresh_ok)
             or any(p.get(w) is None for w in watched)
@@ -913,13 +922,6 @@ def step(
             return st
         elif not pickable(p, entry, entering=False):
             reason = "unknown"
-        elif fresh_ok and not low_windows(p):
-            st["warm"] = None
-            st.pop("warm_windows", None)
-            st.pop("warm_live", None)
-            if st.get("reason") in ("blocked", "low", "reserve", "checking"):
-                st["reason"] = "active"
-            return st
         elif not fresh_ok:
             st["reason"] = "unmetered"
             return st
@@ -1068,6 +1070,7 @@ def _refresh_wait(seconds, cancel=None):
     prev_cancel = getattr(_refresh_tl, "cancel", None)
     _refresh_tl.wait = seconds
     _refresh_tl.cancel = cancel
+    _refresh_tl.lock_busy = False
     try:
         yield
     finally:
@@ -1089,6 +1092,7 @@ def _flock_wait(handle, flags, deadline, folder=None, api=None, cancel=None):
             return True
         except BlockingIOError:
             if not deadline or time.monotonic() >= deadline:
+                _refresh_tl.lock_busy = True
                 return False
             if folder is not None and api is not None:
                 row = api["read_cached_limits"](folder)
@@ -1111,6 +1115,7 @@ def _flock_wait(handle, flags, deadline, folder=None, api=None, cancel=None):
 
 
 def refresh(n, key):
+    _refresh_tl.lock_busy = False
     api = limits()
     root = api["CONFIG_ENV"].parent
     folder = slot_home(n)
@@ -1132,37 +1137,59 @@ def _refresh_locked(n, key, api, folder, menu, stamp):
         return
     if not enabled_slot(n) or identity(n)[0] != key:
         return
-    # Fast path before taking refresh.lock: if cache was already updated within
-    # EVERY seconds, don't contend with Studio's batch refresh at all.
+    # Fast path before taking locks: skip already-fresh caches and backoff/unlinked
+    # slots so we never contend with Studio's batch refresh unnecessarily.
     pre = api["read_cached_limits"](folder)
     pre_now = time.time()
-    pre_last = float(pre.get("batch_started") or pre.get("checked") or 0)
+    pre_last = max(float(pre.get("checked") or 0), float(pre.get("batch_started") or 0))
     if pre.get("state") == "ok" and not pre.get("stale") and 0 <= pre_now - pre_last < EVERY:
         return
+    if api["retry_paused"](pre, pre_now) or (
+        (
+            pre.get("state") in BAD
+            or (pre.get("state") == "error" and (pre.get("failures") or 0) >= 2)
+        )
+        and not api["auto_due"](pre, pre_now)
+    ):
+        return
+    if pre.get("state") not in {"pending", "ok", "error", *TEMP_METER}:
+        return
     deadline = time.monotonic() + wait if wait > 0 else 0.0
-    # Acquire per-slot stamp BEFORE shared refresh.lock so waiting on another
-    # auto_chat worker never holds refresh.lock against Studio's menu_refresh.
+    # Acquire per-slot stamp and wait on any per-slot .limits-link.lock BEFORE
+    # shared refresh.lock so waiting on another auto_chat worker, fh-slot limits,
+    # or fh-slots-json --fresh never holds refresh.lock against Studio or fh-reset.
     if not _flock_wait(stamp, fcntl.LOCK_EX, deadline, folder, api, cancel):
         return
+    with regular_lock(folder / ".limits-link.lock") as link:
+        if not _flock_wait(link, fcntl.LOCK_SH, deadline, folder, api, cancel):
+            return
     if not _flock_wait(menu, fcntl.LOCK_SH, deadline, folder, api, cancel):
         return
     if not enabled_slot(n) or identity(n)[0] != key:
         return
     row = api["read_cached_limits"](folder)
     now = time.time()
-    if (
-        row.get("state") in BAD
-        or (row.get("state") == "error" and (row.get("failures") or 0) >= 2)
-    ) and not api["auto_due"](row, now):
+    if api["retry_paused"](row, now) or (
+        (
+            row.get("state") in BAD
+            or (row.get("state") == "error" and (row.get("failures") or 0) >= 2)
+        )
+        and not api["auto_due"](row, now)
+    ):
         return
     if row.get("state") not in {"pending", "ok", "error", *TEMP_METER}:
         return
     stamp.seek(0)
+    stamp_ts, recorded_sig = _parse_stamp_text(stamp.read(256))
     last = max(
-        float(stamp.read(128) or 0),
-        float(row.get("batch_started") or row.get("checked") or 0),
+        stamp_ts,
+        float(row.get("checked") or 0),
+        float(row.get("batch_started") or 0),
     )
-    if 0 <= now - last < EVERY:
+    auth_changed = row.get("state") == "pending" and _auth_changed_since_stamp(
+        folder, stamp_ts, recorded_sig, now
+    )
+    if 0 <= now - last < EVERY and not auth_changed:
         return
     before_checked = float(row.get("checked") or 0)
     before_state = row.get("state")
@@ -1181,9 +1208,10 @@ def _refresh_locked(n, key, api, folder, menu, stamp):
         or float(res.get("checked") or 0) != before_checked
         or res.get("state") != before_state
     ):
+        after_sig = _codex_auth_stamp(folder)
         stamp.seek(0)
         stamp.truncate()
-        stamp.write(str(now))
+        stamp.write(f"{now}\n{after_sig}" if after_sig else str(now))
         stamp.flush()
 
 
@@ -1289,7 +1317,7 @@ def _check_entry(chat, snapshot, entry):
             return None
         if hold.get('until',0)>time.time(): return None
         if not no_meter(p) and (p["linked"] or entry.get('verified_only')):
-            with profile_lease(n), _refresh_wait(20.0):
+            with profile_lease(n), _refresh_wait(60.0):
                 refresh(n, entry["key"])
             p = profile(n)
             if not p or p["key"] != entry["key"] or p["blocked"]:
@@ -1397,52 +1425,111 @@ def _apply_scan_winner(st, ready, checked, now):
     st.pop("next_check", None)
 
 
-def _read_stamp(folder):
-    """Safely read the float timestamp from .fh-auto-check without following symlinks or blocking."""
+def _codex_auth_stamp(folder):
+    """Metadata-only (dev:ino:mtime_ns:size) of codex/auth.json, or None."""
     try:
+        d = folder / "codex"
+        if folder.is_symlink() or d.is_symlink():
+            return None
+        st = (d / "auth.json").lstat()
+        if stat.S_ISREG(st.st_mode):
+            return f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        pass
+    return None
+
+
+def _parse_stamp_text(raw):
+    text = (raw or "").strip()
+    if not text:
+        return 0.0, None
+    lines = text.splitlines()
+    try:
+        val = float(lines[0].strip())
+    except ValueError:
+        return 0.0, None
+    ts = val if val == val and abs(val) != float("inf") else 0.0
+    sig = lines[1].strip() if len(lines) > 1 and lines[1].strip() else None
+    return ts, sig
+
+
+def _read_stamp_info(folder):
+    """Safely read (timestamp, codex_auth_stamp) from .fh-auto-check without following symlinks or blocking."""
+    try:
+        if folder.is_symlink():
+            return 0.0, None
         fd = os.open(
             folder / ".fh-auto-check",
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
         )
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return 0.0
-            raw = os.read(fd, 128).decode("utf-8", errors="ignore").strip()
-            if not raw:
-                return 0.0
-            val = float(raw)
-            return val if val == val and abs(val) != float("inf") else 0.0
+                return 0.0, None
+            raw = os.read(fd, 256).decode("utf-8", errors="ignore")
+            return _parse_stamp_text(raw)
         finally:
             os.close(fd)
-    except (OSError, ValueError):
-        return 0.0
+    except OSError:
+        return 0.0, None
 
 
-def _warm_needs_refresh(st, cur=None):
-    """Return (cur_entry, cur_p) if active warm-armed slot only lost its signal and should refresh before step()."""
+def _read_stamp(folder):
+    return _read_stamp_info(folder)[0]
+
+
+def _auth_changed_since_stamp(folder, stamp_ts, recorded_sig, now):
+    """True when codex/auth.json changed since the last refresh stamp (immune to coarse mtime & clock skew)."""
+    cur_sig = _codex_auth_stamp(folder)
+    if cur_sig is None:
+        return False
+    if recorded_sig is not None:
+        return cur_sig != recorded_sig
+    # Legacy 1-line stamp without recorded_sig: allow 50ms coarse-clock tolerance and cap future skew.
+    try:
+        mt = (folder / "codex/auth.json").lstat().st_mtime
+        return mt >= stamp_ts - 0.05 and mt <= now + 5.0
+    except OSError:
+        return False
+
+
+def _stamp_is_recent(folder, p, now):
+    stamp_ts, recorded_sig = _read_stamp_info(folder)
+    if not (0 <= now - stamp_ts < EVERY):
+        return False
+    if p and p.get("status") == "pending" and _auth_changed_since_stamp(folder, stamp_ts, recorded_sig, now):
+        return False
+    return True
+
+
+def _cur_needs_refresh(st, cur=None):
+    """Return (cur_entry, cur_p) if active linked slot would be evicted only for unverified/aged meter state."""
     if cur is None:
         cur = st.get("current")
-    if not cur or not st.get("warm"):
+    if not cur:
         return None, None
     cur_entry = next((e for e in st.get("order", []) if e["n"] == cur), None)
     cur_p = profile(cur) if cur_entry else None
-    cur_signal_lost = bool(
-        cur_p
-        and (
-            (not cur_p["signal"])
-            if st.get("warm_live", True)
-            else not (cur_p["signal"] or usable_meter(cur_p))
-        )
-    )
     if (
-        cur_entry
-        and cur_p
-        and cur_p["key"] == cur_entry["key"]
-        and cur_p["linked"]
-        and not cur_p["blocked"]
-        and cur_signal_lost
-        and not low_windows(cur_p, switch=True)
+        not cur_entry
+        or not cur_p
+        or cur_p["key"] != cur_entry["key"]
+        or not cur_p["linked"]
+        or no_meter(cur_p)
+        or cur_p["blocked"]
+        or low_windows(cur_p, switch=True)
     ):
+        return None, None
+    fresh_ok = bool(cur_p["signal"] or usable_meter(cur_p))
+    if st.get("warm"):
+        watched = st.get("warm_windows", [])
+        if not (
+            fresh_ok
+            and not low_windows(cur_p)
+            and not any(cur_p.get(w) is None for w in watched)
+        ):
+            if (not cur_p["signal"]) if st.get("warm_live", True) else (not fresh_ok):
+                return cur_entry, cur_p
+    if cur_entry.get("verified_only") and not pickable(cur_p, cur_entry, entering=False):
         return cur_entry, cur_p
     return None, None
 
@@ -1470,7 +1557,8 @@ def _needs_short_retry(st, now):
         if row.get("state") == "error" and (row.get("failures") or 0) >= 2:
             continue
         last = max(
-            float(row.get("batch_started") or row.get("checked") or 0),
+            float(row.get("checked") or 0),
+            float(row.get("batch_started") or 0),
             _read_stamp(folder),
         )
         if 0 <= now - last < EVERY:
@@ -1746,25 +1834,27 @@ def pulse(chat):
             return
         if st.get("mode") != "auto" or not st.get("current") or _paused(st):
             return
-        # If the active slot is in its low-water warm window and only its 20s
-        # live signal aged out (not <=2% and not blocked), refresh it BEFORE
-        # step() decides whether to evict with reason="signal".
+        # If the active linked slot would be evicted solely because its cache is
+        # temporarily unverified (e.g. pending during codex/auth.json refresh,
+        # transient error, stale >60s, or aged low-water signal), refresh/wait
+        # for Studio BEFORE step() decides whether to evict it.
         cur = st.get("current")
         defer_step = False
-        cur_entry, _ = _warm_needs_refresh(st, cur)
-        if cur_entry and (slot_home(cur) / "codex/auth.json").is_file():
+        cur_entry, cur_p = _cur_needs_refresh(st, cur)
+        cur_key = ("usage", chat, cur)
+        if cur_entry and _codex_auth_stamp(slot_home(cur)) is not None:
             with _lock:
-                in_flight = cur in _pending
+                in_flight = cur_key in _pending
             if in_flight:
                 defer_step = True
-            else:
-                recent = 0 <= time.time() - _read_stamp(slot_home(cur)) < EVERY
-                if not recent:
-                    defer_step = True
+            elif not _stamp_is_recent(slot_home(cur), cur_p, time.time()):
+                defer_step = True
         if not defer_step:
             st = step(chat)
+            cur = st.get("current")
+            cur_key = ("usage", chat, cur)
         _schedule_reserves(chat, st)
-        if st.get("reason") == "blocked":
+        if not defer_step and st.get("reason") == "blocked":
             return
         cur_covered = False
         for entry in st.get("order", []):
@@ -1772,33 +1862,39 @@ def pulse(chat):
             if n not in (st.get("current"), st.get("warm")):
                 continue
             d = slot_home(n)
-            if not (d / "codex/auth.json").is_file():
+            if _codex_auth_stamp(d) is None:
                 continue
-            if 0 <= time.time() - _read_stamp(d) < EVERY:
+            if _stamp_is_recent(d, profile(n), time.time()):
                 continue
+            pkey = ("usage", chat, n)
             with _lock:
-                if n in _pending:
+                if pkey in _pending:
                     if n == cur:
                         cur_covered = True
                     continue
-                _pending.add(n)
+                _pending.add(pkey)
 
-            def run(n=n, key=entry["key"]):
+            def run(n=n, key=entry["key"], pkey=pkey):
                 try:
-                    with _refresh_wait(20.0):
+                    with _refresh_wait(60.0):
                         refresh(n, key)
+                        lock_busy = getattr(_refresh_tl, "lock_busy", False)
                     live = load(chat)
                     live_cur = live.get("current")
+                    if live_cur and n == live_cur and lock_busy and _cur_needs_refresh(live, live_cur)[0]:
+                        # Studio / fh-usage-stats still holds refresh.lock; do not
+                        # falsely evict a healthy account on lock contention.
+                        return
                     if live_cur and n != live_cur:
                         with _lock:
-                            cur_busy = live_cur in _pending
+                            cur_busy = ("usage", chat, live_cur) in _pending
                         if cur_busy:
                             return
-                        ce, _ = _warm_needs_refresh(live, live_cur)
+                        ce, cp = _cur_needs_refresh(live, live_cur)
                         if (
                             ce
-                            and (slot_home(live_cur) / "codex/auth.json").is_file()
-                            and not (0 <= time.time() - _read_stamp(slot_home(live_cur)) < EVERY)
+                            and _codex_auth_stamp(slot_home(live_cur)) is not None
+                            and not _stamp_is_recent(slot_home(live_cur), cp, time.time())
                         ):
                             return
                     step(chat)
@@ -1806,13 +1902,13 @@ def pulse(chat):
                     pass
                 finally:
                     with _lock:
-                        _pending.discard(n)
+                        _pending.discard(pkey)
 
-            if _launch(n, "fh-usage", run) and n == cur:
+            if _launch(pkey, "fh-usage", run) and n == cur:
                 cur_covered = True
         if defer_step and not cur_covered:
             with _lock:
-                still_in_flight = cur in _pending
+                still_in_flight = cur_key in _pending
             if not still_in_flight:
                 step(chat)
     except (OSError, ValueError, KeyError, AttributeError):
@@ -2237,12 +2333,13 @@ def attach(agent, chat):
                 if not supported(agent.cfg):
                     if not enabled_slot(home): raise ModelError(0,"Профиль отключён. Запрос не отправлен.")
                     return native()
+                refreshed_cur = None
                 try:
                     st = load(chat,eligible=True)
                     if st.get("mode") == "auto":
                         cur = st.get("current")
                         cur_entry, _ = (
-                            _warm_needs_refresh(st, cur)
+                            _cur_needs_refresh(st, cur)
                             if not _paused(st)
                             else (None, None)
                         )
@@ -2251,8 +2348,9 @@ def attach(agent, chat):
                             agent._fh_waiting = True
                             try:
                                 with contextlib.suppress(ModelError, OSError, ValueError):
-                                    with profile_lease(cur), _refresh_wait(20.0, cancel=cancel_ev):
+                                    with profile_lease(cur), _refresh_wait(60.0, cancel=cancel_ev):
                                         refresh(cur, cur_entry["key"])
+                                refreshed_cur = cur
                             finally:
                                 agent._fh_waiting = False
                             agent._check_cancel()
@@ -2321,6 +2419,109 @@ def attach(agent, chat):
                         "Очередь «Авто» исчерпана. Проверьте лимиты и выберите профили заново.",
                     )
                 version = st.get("version")
+                # Before acquiring fh-trial.lock or dispatching to an unlinked slot
+                # after rotating from a spent account (non-manual, no active/expired
+                # service_pause, and not already running on this unlinked slot),
+                # check/refresh unspent metered slots so Studio's mid-refresh pending
+                # or stale cache never causes skipping a healthy 70% metered slot.
+                if (
+                    active
+                    and st.get("priority", "auto") != "manual"
+                    and not st.get("service_pause")
+                    and agent.meta.get("fh_api_slot") != n
+                    and supported(agent.cfg)
+                ):
+                    pre_target = next((x for x in st["order"] if x["n"] == n), None)
+                    pre_p = profile(n) if pre_target else None
+                    unlinked_fallback = bool(st.get("spent")) or (
+                        bool(pre_target and pre_target.get("verified_only"))
+                        and n != home
+                        and n != st["order"][0]["n"]
+                    )
+                    if unlinked_fallback and pre_target and pre_p and no_meter(pre_p):
+                        spent_set = set(st.get("spent", []))
+                        holds_map = st.get("holds", {})
+                        now_m = time.time()
+                        api_m = limits()
+                        already_ready = False
+                        stale_metered = []
+                        for entry_m in st.get("order", []):
+                            mn = entry_m["n"]
+                            if mn == n or mn in spent_set or str(mn) in holds_map:
+                                continue
+                            mp = profile(mn)
+                            if (
+                                not mp
+                                or mp["key"] != entry_m["key"]
+                                or not mp["linked"]
+                                or no_meter(mp)
+                                or mp["blocked"]
+                            ):
+                                continue
+                            if pickable(mp, entry_m, entering=True):
+                                already_ready = True
+                                continue
+                            raw_m = api_m["read_cached_limits"](slot_home(mn))
+                            if api_m["retry_paused"](raw_m, now_m) or (
+                                raw_m.get("state") == "error"
+                                and (raw_m.get("failures") or 0) >= 2
+                                and not api_m["auto_due"](raw_m, now_m)
+                            ):
+                                continue
+                            blocking_w = reserve_windows(mp)
+                            reset_passed = bool(blocking_w) and all(
+                                isinstance(mp.get("resets", {}).get(w), (int, float))
+                                and 0 < mp["resets"][w] <= now_m
+                                for w in blocking_w
+                            )
+                            if not blocking_w or reset_passed:
+                                stale_metered.append(entry_m)
+                        if stale_metered and not already_ready:
+                            cancel_ev = getattr(agent, "_cancel", None)
+                            agent._fh_waiting = True
+                            wait_until = time.monotonic() + 60.0
+                            try:
+                                for entry_m in stale_metered:
+                                    agent._check_cancel()
+                                    rem = wait_until - time.monotonic()
+                                    if rem <= 0:
+                                        break
+                                    with contextlib.suppress(ModelError, OSError, ValueError):
+                                        with profile_lease(entry_m["n"]), _refresh_wait(rem, cancel=cancel_ev):
+                                            refresh(entry_m["n"], entry_m["key"])
+                                    mp_after = profile(entry_m["n"])
+                                    if mp_after and pickable(mp_after, entry_m, entering=True):
+                                        break
+                            finally:
+                                agent._fh_waiting = False
+                            agent._check_cancel()
+                        if already_ready or stale_metered:
+                            recheck = False
+                            try:
+                                with edit(chat) as live:
+                                    if (
+                                        live.get("mode") != "auto"
+                                        or live.get("current") != n
+                                        or live.get("version") != version
+                                        or live.get("generation", 0) != generation
+                                        or _paused(live)
+                                    ):
+                                        recheck = True
+                                    else:
+                                        better = next_reserve(live, n)
+                                        bp = profile(better) if better else None
+                                        if better and bp and bp["linked"] and not no_meter(bp):
+                                            live.update(current=better, reason="selected", warm=None)
+                                            live.pop("warm_windows", None)
+                                            live.pop("warm_live", None)
+                                            recheck = True
+                            except (OSError, ValueError, TypeError, KeyError):
+                                raise ModelError(
+                                    0, "Невозможно прочитать очередь этого чата."
+                                ) from None
+                            if recheck:
+                                attempted.discard(n)
+                                continue
                 if active and (n in st.get("trial", []) or st.get("service_pause")):
                     # One pending call tests recovery. The other agents keep
                     # their own context until that call has succeeded.
@@ -2364,6 +2565,7 @@ def attach(agent, chat):
                     if (
                         target
                         and p
+                        and n != refreshed_cur
                         and not p["blocked"]
                         and p["key"] == target["key"]
                         and p["linked"]
@@ -2376,11 +2578,26 @@ def attach(agent, chat):
                         agent._fh_waiting = True
                         try:
                             with contextlib.suppress(ModelError, OSError, ValueError):
-                                with profile_lease(n), _refresh_wait(20.0, cancel=cancel_ev):
+                                with profile_lease(n), _refresh_wait(60.0, cancel=cancel_ev):
                                     refresh(n, target["key"])
                         finally:
                             agent._fh_waiting = False
                         agent._check_cancel()
+                        try:
+                            fresh_after = load(chat)
+                        except (OSError, ValueError, TypeError, KeyError):
+                            raise ModelError(
+                                0, "Невозможно прочитать очередь этого чата."
+                            ) from None
+                        if (
+                            fresh_after.get("mode") != "auto"
+                            or fresh_after.get("current") != n
+                            or fresh_after.get("version") != version
+                            or fresh_after.get("generation", 0) != generation
+                            or _paused(fresh_after)
+                        ):
+                            attempted.discard(n)
+                            continue
                         p = profile(n)
                     if (
                         not target
