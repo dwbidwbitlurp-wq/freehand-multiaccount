@@ -1164,17 +1164,27 @@ def _refresh_locked(n, key, api, folder, menu, stamp):
     )
     if 0 <= now - last < EVERY:
         return
-    stamp.seek(0)
-    stamp.truncate()
-    stamp.write(str(now))
-    stamp.flush()
-    api["fetch_codex_limits"](
+    before_checked = float(row.get("checked") or 0)
+    before_state = row.get("state")
+    res = api["fetch_codex_limits"](
         folder,
         fresh=True,
         automatic=True,
         deadline=time.monotonic() + 3.5,
         batch_started=now,
     )
+    # Only record the 10s throttle stamp when a real probe ran (not when
+    # fetch_codex_limits skipped due to a concurrent .limits-link.lock hold).
+    if (
+        res is None
+        or not isinstance(res, dict)
+        or float(res.get("checked") or 0) != before_checked
+        or res.get("state") != before_state
+    ):
+        stamp.seek(0)
+        stamp.truncate()
+        stamp.write(str(now))
+        stamp.flush()
 
 
 _pending = set()
@@ -1279,7 +1289,7 @@ def _check_entry(chat, snapshot, entry):
             return None
         if hold.get('until',0)>time.time(): return None
         if not no_meter(p) and (p["linked"] or entry.get('verified_only')):
-            with profile_lease(n), _refresh_wait(12.0):
+            with profile_lease(n), _refresh_wait(20.0):
                 refresh(n, entry["key"])
             p = profile(n)
             if not p or p["key"] != entry["key"] or p["blocked"]:
@@ -1330,6 +1340,190 @@ def _reschedule(st):
     st.pop("manual_at", None)
     due = now + 60 * st["interval"]
     st["next_check"] = min(due, max(now, scheduled)) if scheduled else due
+
+
+def _apply_scan_winner(st, ready, checked, now):
+    st.pop("manual_at", None)
+    st.pop("scheduled_check", None)
+    # Retain the user-approved order. Missing readers are not quota signals.
+    ordering = st.get("priority", "auto")
+    prior_spent = set(st.get("spent", []))
+    prior_holds = set(st.get("holds", {}).keys())
+
+    def renewed(n):
+        if ordering == "manual":
+            return (0,)
+        if n not in checked:
+            return (1,)
+        rp = st.get("reset_priority", {})
+        if str(n) in rp:
+            due = rp[str(n)]
+        elif n not in prior_spent and str(n) not in prior_holds:
+            due = 0
+        else:
+            due = float("inf")
+        return (0, due, priority(checked[n], ordering, now))
+
+    next_slot = min(ready, key=renewed)
+    st["reserve_check"] = now + 60 * st["interval"]
+    st.pop("reset_priority", None)
+    next_spent = []
+    for e in st["order"]:
+        en = e["n"]
+        if en in ready:
+            continue
+        if en in prior_spent or str(en) in prior_holds:
+            next_spent.append(en)
+            continue
+        mp = profile(en)
+        if not mp or mp["blocked"] or bool(reserve_windows(mp)):
+            next_spent.append(en)
+    st.update(
+        current=next_slot,
+        reason="reset" if next_slot in checked else "unmetered",
+        generation=st.get("generation", 0) + 1,
+        skipped=[n for n in st.get("skipped", []) if n not in ready],
+        trial=[
+            n for n in ready
+            if n not in checked and (n in prior_spent or str(n) in prior_holds)
+        ],
+        warm=None,
+        spent=next_spent,
+        holds={
+            k: v for k, v in st.get("holds", {}).items() if int(k) not in ready
+        },
+    )
+    st.pop("waiting_since", None)
+    st.pop("next_check", None)
+
+
+def _read_stamp(folder):
+    """Safely read the float timestamp from .fh-auto-check without following symlinks or blocking."""
+    try:
+        fd = os.open(
+            folder / ".fh-auto-check",
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+        )
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return 0.0
+            raw = os.read(fd, 128).decode("utf-8", errors="ignore").strip()
+            if not raw:
+                return 0.0
+            val = float(raw)
+            return val if val == val and abs(val) != float("inf") else 0.0
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _warm_needs_refresh(st, cur=None):
+    """Return (cur_entry, cur_p) if active warm-armed slot only lost its signal and should refresh before step()."""
+    if cur is None:
+        cur = st.get("current")
+    if not cur or not st.get("warm"):
+        return None, None
+    cur_entry = next((e for e in st.get("order", []) if e["n"] == cur), None)
+    cur_p = profile(cur) if cur_entry else None
+    cur_signal_lost = bool(
+        cur_p
+        and (
+            (not cur_p["signal"])
+            if st.get("warm_live", True)
+            else not (cur_p["signal"] or usable_meter(cur_p))
+        )
+    )
+    if (
+        cur_entry
+        and cur_p
+        and cur_p["key"] == cur_entry["key"]
+        and cur_p["linked"]
+        and not cur_p["blocked"]
+        and cur_signal_lost
+        and not low_windows(cur_p, switch=True)
+    ):
+        return cur_entry, cur_p
+    return None, None
+
+
+def _needs_short_retry(st, now):
+    """True at most once when an immediate scan only hit the 10s EVERY throttle on an unknown/signal hold."""
+    if not (0 <= now - st.get("waiting_since", 0) < EVERY):
+        return False
+    if st.get("manual_at") == st.get("next_check"):
+        return False
+    api = limits()
+    allowed = slots()
+    for e in st.get("order", []):
+        n = e["n"]
+        if n not in allowed:
+            continue
+        hold = st.get("holds", {}).get(str(n), {})
+        if hold.get("reason") not in ("unknown", "signal") or hold.get("until", 0) > now:
+            continue
+        p = profile(n)
+        if not p or p["key"] != e["key"] or not p["linked"] or no_meter(p) or p["blocked"]:
+            continue
+        folder = slot_home(n)
+        row = api["read_cached_limits"](folder)
+        if row.get("state") == "error" and (row.get("failures") or 0) >= 2:
+            continue
+        last = max(
+            float(row.get("batch_started") or row.get("checked") or 0),
+            _read_stamp(folder),
+        )
+        if 0 <= now - last < EVERY:
+            return True
+    return False
+
+
+def _revive_waiting_from_cache(chat, snapshot):
+    """Zero-I/O wake-up while waiting when a metered slot already has a verified post-hold cache."""
+    if not waiting(snapshot):
+        return False
+    now = time.time()
+    if now >= snapshot["next_check"]:
+        return False
+    allowed = slots()
+    has_ready = False
+    for e in snapshot.get("order", []):
+        n = e["n"]
+        if n not in allowed:
+            continue
+        hold = snapshot.get("holds", {}).get(str(n), {})
+        if hold.get("until", 0) > now:
+            continue
+        p = profile(n)
+        if p and p["linked"] and not no_meter(p) and _ready_after_reset(p, e, snapshot):
+            has_ready = True
+            break
+    if not has_ready:
+        return False
+    with edit(chat) as st:
+        if not _unchanged(snapshot, st):
+            return False
+        now = time.time()
+        if now >= st["next_check"]:
+            return False
+        allowed = slots()
+        ready = []
+        checked = {}
+        for e in st.get("order", []):
+            n = e["n"]
+            if n not in allowed:
+                continue
+            hold = st.get("holds", {}).get(str(n), {})
+            if hold.get("until", 0) > now:
+                continue
+            p = profile(n)
+            if p and p["linked"] and not no_meter(p) and _ready_after_reset(p, e, st):
+                checked[n] = p
+                ready.append(n)
+        if not ready:
+            return False
+        _apply_scan_winner(st, ready, checked, now)
+        return True
 
 
 def _scan(chat, snapshot):
@@ -1384,71 +1578,26 @@ def _scan(chat, snapshot):
         with edit(chat) as st:
             if not _unchanged(snapshot, st):
                 return
+            now = time.time()
             if not ready:
+                if _needs_short_retry(st, now):
+                    st.pop("manual_at", None)
+                    st["next_check"] = now + EVERY
+                    return
                 _reschedule(st)
                 return
-            st.pop("manual_at", None)
-            st.pop("scheduled_check", None)
-            # Retain the user-approved order. Missing readers are not quota signals.
-            ordering = st.get("priority", "auto")
-            now = time.time()
-            prior_spent = set(st.get("spent", []))
-            prior_holds = set(st.get("holds", {}).keys())
-
-            def renewed(n):
-                if ordering == "manual":
-                    return (0,)
-                if n not in checked:
-                    return (1,)
-                rp = st.get("reset_priority", {})
-                if str(n) in rp:
-                    due = rp[str(n)]
-                elif n not in prior_spent and str(n) not in prior_holds:
-                    due = 0
-                else:
-                    due = float("inf")
-                return (0, due, priority(checked[n], ordering, now))
-
-            next_slot = min(ready, key=renewed)
-            st["reserve_check"] = time.time() + 60 * st["interval"]
-            st.pop("reset_priority", None)
-            next_spent = []
-            for e in st["order"]:
-                en = e["n"]
-                if en in ready:
-                    continue
-                if en in prior_spent or str(en) in prior_holds:
-                    next_spent.append(en)
-                    continue
-                mp = profile(en)
-                if not mp or mp["blocked"] or bool(reserve_windows(mp)):
-                    next_spent.append(en)
-            st.update(
-                current=next_slot,
-                reason="reset" if next_slot in checked else "unmetered",
-                generation=st.get("generation", 0) + 1,
-                skipped=[n for n in st.get("skipped", []) if n not in ready],
-                trial=[
-                    n for n in ready
-                    if n not in checked and (n in prior_spent or str(n) in prior_holds)
-                ],
-                warm=None,
-                spent=next_spent,
-                holds={
-                    k: v for k, v in st.get("holds", {}).items() if int(k) not in ready
-                },
-            )
-            st.pop("waiting_since", None)
-            st.pop("next_check", None)
+            _apply_scan_winner(st, ready, checked, now)
 
 
 def _launch(key, name, run):
     try:
         threading.Thread(target=run, daemon=True, name=name).start()
+        return True
     except RuntimeError:
         # A temporary lack of resources must not leave the chat permanently busy.
         with _lock:
             _pending.discard(key)
+        return False
 
 
 def schedule_scan(chat, st):
@@ -1478,6 +1627,9 @@ def wait_for_reset(agent, chat, st):
     try:
         while waiting(st):
             agent._check_cancel()
+            if _revive_waiting_from_cache(chat, st):
+                st = load(chat)
+                continue
             schedule_scan(chat, st)
             agent._sleep(1.0)  # cancel() wakes this immediately, even with no browser
             st = load(chat)
@@ -1589,14 +1741,32 @@ def pulse(chat):
     try:
         st = load(chat)
         if waiting(st):
-            schedule_scan(chat, st)
+            if not _revive_waiting_from_cache(chat, st):
+                schedule_scan(chat, st)
             return
         if st.get("mode") != "auto" or not st.get("current") or _paused(st):
             return
-        st = step(chat)
+        # If the active slot is in its low-water warm window and only its 20s
+        # live signal aged out (not <=2% and not blocked), refresh it BEFORE
+        # step() decides whether to evict with reason="signal".
+        cur = st.get("current")
+        defer_step = False
+        cur_entry, _ = _warm_needs_refresh(st, cur)
+        if cur_entry and (slot_home(cur) / "codex/auth.json").is_file():
+            with _lock:
+                in_flight = cur in _pending
+            if in_flight:
+                defer_step = True
+            else:
+                recent = 0 <= time.time() - _read_stamp(slot_home(cur)) < EVERY
+                if not recent:
+                    defer_step = True
+        if not defer_step:
+            st = step(chat)
         _schedule_reserves(chat, st)
         if st.get("reason") == "blocked":
             return
+        cur_covered = False
         for entry in st.get("order", []):
             n = entry["n"]
             if n not in (st.get("current"), st.get("warm")):
@@ -1604,19 +1774,33 @@ def pulse(chat):
             d = slot_home(n)
             if not (d / "codex/auth.json").is_file():
                 continue
-            try:
-                if 0 <= time.time() - (d / ".fh-auto-check").stat().st_mtime < EVERY:
-                    continue
-            except FileNotFoundError:
-                pass
+            if 0 <= time.time() - _read_stamp(d) < EVERY:
+                continue
             with _lock:
                 if n in _pending:
+                    if n == cur:
+                        cur_covered = True
                     continue
                 _pending.add(n)
 
             def run(n=n, key=entry["key"]):
                 try:
-                    refresh(n, key)
+                    with _refresh_wait(20.0):
+                        refresh(n, key)
+                    live = load(chat)
+                    live_cur = live.get("current")
+                    if live_cur and n != live_cur:
+                        with _lock:
+                            cur_busy = live_cur in _pending
+                        if cur_busy:
+                            return
+                        ce, _ = _warm_needs_refresh(live, live_cur)
+                        if (
+                            ce
+                            and (slot_home(live_cur) / "codex/auth.json").is_file()
+                            and not (0 <= time.time() - _read_stamp(slot_home(live_cur)) < EVERY)
+                        ):
+                            return
                     step(chat)
                 except (OSError, ValueError, KeyError, AttributeError):
                     pass
@@ -1624,7 +1808,13 @@ def pulse(chat):
                     with _lock:
                         _pending.discard(n)
 
-            _launch(n, "fh-usage", run)
+            if _launch(n, "fh-usage", run) and n == cur:
+                cur_covered = True
+        if defer_step and not cur_covered:
+            with _lock:
+                still_in_flight = cur in _pending
+            if not still_in_flight:
+                step(chat)
     except (OSError, ValueError, KeyError, AttributeError):
         return
 
@@ -2050,6 +2240,22 @@ def attach(agent, chat):
                 try:
                     st = load(chat,eligible=True)
                     if st.get("mode") == "auto":
+                        cur = st.get("current")
+                        cur_entry, _ = (
+                            _warm_needs_refresh(st, cur)
+                            if not _paused(st)
+                            else (None, None)
+                        )
+                        if cur_entry:
+                            cancel_ev = getattr(agent, "_cancel", None)
+                            agent._fh_waiting = True
+                            try:
+                                with contextlib.suppress(ModelError, OSError, ValueError):
+                                    with profile_lease(cur), _refresh_wait(20.0, cancel=cancel_ev):
+                                        refresh(cur, cur_entry["key"])
+                            finally:
+                                agent._fh_waiting = False
+                            agent._check_cancel()
                         st = step(chat, live_request=True)
                 except (OSError, ValueError, TypeError, KeyError):
                     raise ModelError(
@@ -2170,7 +2376,7 @@ def attach(agent, chat):
                         agent._fh_waiting = True
                         try:
                             with contextlib.suppress(ModelError, OSError, ValueError):
-                                with profile_lease(n), _refresh_wait(10.0, cancel=cancel_ev):
+                                with profile_lease(n), _refresh_wait(20.0, cancel=cancel_ev):
                                     refresh(n, target["key"])
                         finally:
                             agent._fh_waiting = False

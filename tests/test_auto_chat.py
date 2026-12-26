@@ -2130,7 +2130,284 @@ def run(home):
         # F. NTP future-checked guard in usable_meter.
         future_p = dict(ac.profile(1), status="ok", linked=True, left=50, stale=False, blocked=False, checked=time.time() + 8)
         assert not ac.usable_meter(future_p)
-        print("PASS: verified_only 20-70% stability, TTL vs low-water guard, no unknown 5m lockout, cache revival, refresh.lock wait, cancel wake, real quota still guarded")
+
+        # G. Zero-I/O cache revival while waiting (e.g. Studio writes fresh 20%
+        #    while chat has next_check 5m away) + strict negative guards.
+        now_w = time.time()
+        with ac.edit(c_stab) as st:
+            st.update(
+                current=None,
+                reason="waiting",
+                waiting_since=now_w - 30,
+                next_check=now_w + 290,
+                spent=[1, 2, 4],
+                holds={
+                    "1": {"reason": "unknown", "since": now_w - 30, "windows": []},
+                    "2": {"reason": "five", "since": now_w - 60, "windows": ["five_hour"]},
+                    "4": {"reason": "quota", "plan_limit": True, "since": now_w - 20, "until": now_w + 280, "windows": []},
+                },
+                order=order_v,
+                warm=None,
+            )
+        # Negative guard 1: unlinked slot 4 alone (even without hold) never wakes early.
+        cache(1, None, "error")
+        cache(2, 0, week=90, age=5)
+        with ac.edit(c_stab) as st:
+            st["holds"] = {k: v for k, v in st["holds"].items() if k != "4"}
+            st["spent"] = [1, 2]
+        assert not ac._revive_waiting_from_cache(c_stab, ac.load(c_stab))
+        # Negative guard 2: active hold["until"] > now blocks early cache wake.
+        with ac.edit(c_stab) as st:
+            st["holds"] = {
+                **st["holds"],
+                "1": {"reason": "temporary", "since": now_w - 30, "until": now_w + 200, "windows": []},
+            }
+        cache(1, 20, week=84, age=0)
+        assert not ac._revive_waiting_from_cache(c_stab, ac.load(c_stab))
+        # Negative guard 3: real API quota hold with unchanged 55% blocks early cache wake.
+        with ac.edit(c_stab) as st:
+            st["holds"] = {
+                **st["holds"],
+                "1": {"reason": "quota", "since": now_w - 30, "quota": {"five_hour": 55}, "reset": {"five_hour": now_w + 3600}, "windows": []},
+            }
+        cache(1, 55, week=84, age=0)
+        assert not ac._revive_waiting_from_cache(c_stab, ac.load(c_stab))
+        # Positive: unknown hold + fresh post-hold 20% cache wakes wait_for_reset() immediately with zero scan/refresh I/O!
+        with ac.edit(c_stab) as st:
+            st["holds"] = {
+                **st["holds"],
+                "1": {"reason": "unknown", "since": now_w - 30, "windows": []},
+                "4": {"reason": "quota", "plan_limit": True, "since": now_w - 20, "until": now_w + 280, "windows": []},
+            }
+            st["spent"] = [1, 2, 4]
+        cache(1, None, "error")
+        ag_w = fake_agent(c_stab, 0x614)
+        sent_w = []
+        ag_w._send_request = lambda tok, kind: sent_w.append(tok) or {"model": "m", "output": []}
+        sleeps_w = []
+        def wake_sleep(t):
+            sleeps_w.append(t)
+            if len(sleeps_w) == 1:
+                cache(1, 20, week=84, age=0)
+            else:
+                raise AssertionError("wait_for_reset did not wake on fresh 20% cache")
+        ag_w._sleep = wake_sleep
+        with (
+            patch.object(ac, "_scan", side_effect=AssertionError("should wake from cache before next_check")),
+            patch.object(ac, "refresh", side_effect=AssertionError("zero-IO cache wake must not call refresh")),
+        ):
+            ag_w.call_model()
+        assert sent_w == ["demo_1"] and ac.load(c_stab)["current"] == 1 and "1" not in ac.load(c_stab)["holds"]
+        assert "4" in ac.load(c_stab)["holds"]  # unlinked hold preserved!
+
+        # H. Low-water warm slot (7%, warm_live=True) whose 20s signal aged to 25s:
+        #    call_model() and pulse() refresh FIRST instead of falsely evicting to reserve!
+        cache(1, 7, week=84, age=5)
+        cache(2, 50, week=90, age=5)
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v)
+            st.pop("warm_live", None)
+        st_lw = ac.step(c_stab)
+        assert st_lw["current"] == 1 and st_lw["warm"] == 2 and st_lw.get("warm_live") is True, st_lw
+        cache(1, 7, week=84, age=25)  # signal=False, usable_meter=True
+        ag_lw = fake_agent(c_stab, 0x615)
+        sent_lw = []
+        ag_lw._send_request = lambda tok, kind: sent_lw.append(tok) or {"model": "m", "output": []}
+        with patch.object(ac, "refresh", lambda n, key: cache(n, 7, week=84, age=0)):
+            ag_lw.call_model()
+        assert sent_lw == ["demo_1"] and ac.load(c_stab)["current"] == 1, (sent_lw, ac.load(c_stab))
+        # When refresh genuinely fails (error), call_model() STILL switches to reserve 2!
+        cache(1, 7, week=84, age=25)
+        sent_lw2 = []
+        ag_lw._send_request = lambda tok, kind: sent_lw2.append(tok) or {"model": "m", "output": []}
+        with patch.object(ac, "refresh", lambda n, key: cache(n, None, "error")):
+            ag_lw.call_model()
+        assert sent_lw2 == ["demo_2"] and ac.load(c_stab)["current"] == 2, (sent_lw2, ac.load(c_stab))
+        # pulse() defers step() while launching refresh for warm_live aged signal,
+        # AND a faster-finishing run(warm) MUST NOT call step() and evict cur mid-refresh!
+        cache(1, 7, week=84, age=5)
+        cache(2, 50, week=90, age=5)
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v)
+            st.pop("warm_live", None)
+        ac.step(c_stab)
+        cache(1, 7, week=84, age=25)
+        (ac.slot_home(1) / ".fh-auto-check").unlink(missing_ok=True)
+        (ac.slot_home(2) / ".fh-auto-check").unlink(missing_ok=True)
+        warm_done = threading.Event()
+        cur_done = threading.Event()
+        def pulse_race_refresh(n, key):
+            if n == 2:
+                warm_done.set()
+                return  # fast warm finishes well before slow cur!
+            warm_done.wait(2)
+            time.sleep(0.15)
+            cache(1, 7, week=84, age=0)
+            cur_done.set()
+        with patch.object(ac, "refresh", pulse_race_refresh):
+            ac.pulse(c_stab)
+            assert cur_done.wait(3), "pulse did not finish cur refresh"
+        deadline_p = time.monotonic() + 2
+        while time.monotonic() < deadline_p:
+            with ac._lock:
+                if 1 not in ac._pending and 2 not in ac._pending:
+                    break
+            time.sleep(0.02)
+        assert ac.load(c_stab)["current"] == 1, ac.load(c_stab)
+        # warm_live=False at age=65s (not fresh_ok): call_model() refreshes before step() too!
+        cache(1, 7, week=84, age=25)
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v)
+            st.pop("warm_live", None)
+        st_wlf = ac.step(c_stab)
+        assert st_wlf["warm"] == 2 and not st_wlf.get("warm_live"), st_wlf
+        cache(1, 7, week=84, age=65)
+        sent_wlf = []
+        ag_lw._send_request = lambda tok, kind: sent_wlf.append(tok) or {"model": "m", "output": []}
+        with patch.object(ac, "refresh", lambda n, key: cache(n, 7, week=84, age=0)):
+            ag_lw.call_model()
+        assert sent_wlf == ["demo_1"] and ac.load(c_stab)["current"] == 1, sent_wlf
+        # agent.cancel() during call_model() warm pre-refresh wakes promptly without mutating fh-auto.json!
+        cache(1, 7, week=84, age=5)
+        ac.step(c_stab)
+        cache(1, 7, week=84, age=25)
+        ag_wc = fake_agent(c_stab, 0x616)
+        ag_wc._send_request = lambda *a: (_ for _ in ()).throw(AssertionError("should cancel in warm pre-refresh"))
+        before_wc = ac.path(c_stab).read_bytes()
+        lh_w = (config / "refresh.lock").open("a+")
+        _fcntl.flock(lh_w, _fcntl.LOCK_EX)
+        def trigger_wc():
+            time.sleep(0.2)
+            ag_wc.cancel()
+        twc = threading.Thread(target=trigger_wc, daemon=True)
+        twc.start()
+        t0_wc = time.monotonic()
+        try:
+            try:
+                ag_wc.call_model()
+            except Cancelled:
+                pass
+            else:
+                raise AssertionError("expected Cancelled in warm pre-refresh")
+            assert time.monotonic() - t0_wc < 1.0
+            assert ac.path(c_stab).read_bytes() == before_wc
+        finally:
+            _fcntl.flock(lh_w, _fcntl.LOCK_UN)
+            lh_w.close()
+            twc.join(5)
+
+        # I. Lock-skip no-op from fetch_codex_limits must NOT poison .fh-auto-check for 10s
+        #    (neither in refresh() nor in pulse() even when O_CREAT created a 0-byte file),
+        #    and malformed symlink .fh-auto-check must NOT suppress step() in pulse().
+        cache(1, 40, week=90, age=75)
+        (ac.slot_home(1) / ".fh-auto-check").unlink(missing_ok=True)
+        unchanged_row = ac.limits()["read_cached_limits"](ac.slot_home(1))
+        calls_lockskip = []
+        def fake_fetch(folder, **kw):
+            calls_lockskip.append(len(calls_lockskip))
+            if len(calls_lockskip) == 1:
+                return unchanged_row  # simulates .limits-link.lock BlockingIOError no-op
+            cache(1, 40, week=90, age=0)
+            return ac.limits()["read_cached_limits"](folder)
+        key1 = ac.profile(1)["key"]
+        with patch.dict(ac.limits(), fetch_codex_limits=fake_fetch):
+            ac.refresh(1, key1)
+            assert ac._read_stamp(ac.slot_home(1)) == 0.0  # 0-byte O_CREAT file != recent stamp!
+            # pulse() must still see non-recent stamp and refresh instead of falsely evicting.
+            cache(1, 7, week=84, age=5)
+            cache(2, 50, week=90, age=0)
+            with ac.edit(c_stab) as st:
+                st.update(current=1, spent=[], holds={}, warm=None, warm_windows=[], order=order_v)
+                st.pop("warm_live", None)
+            ac.step(c_stab)
+            cache(1, 7, week=84, age=25)
+            ac.pulse(c_stab)
+            deadline_ls = time.monotonic() + 2
+            while time.monotonic() < deadline_ls and len(calls_lockskip) < 2:
+                time.sleep(0.02)
+            while time.monotonic() < deadline_ls:
+                with ac._lock:
+                    if 1 not in ac._pending and 2 not in ac._pending:
+                        break
+                time.sleep(0.02)
+        assert len(calls_lockskip) == 2 and ac.load(c_stab)["current"] == 1, (calls_lockskip, ac.load(c_stab))
+        # Malformed self-referencing symlink at .fh-auto-check must not suppress step() in pulse().
+        bad_stamp = ac.slot_home(1) / ".fh-auto-check"
+        bad_stamp.unlink(missing_ok=True)
+        bad_stamp.symlink_to(bad_stamp)
+        try:
+            assert ac._read_stamp(ac.slot_home(1)) == 0.0
+            cache(1, 7, week=84, age=25)
+            done_bad = threading.Event()
+            with patch.object(ac, "refresh", lambda n, key: (cache(n, None, "error") if n == 1 else None, done_bad.set() if n == 1 else None)):
+                ac.pulse(c_stab)
+                assert done_bad.wait(2)
+            deadline_b = time.monotonic() + 2
+            while time.monotonic() < deadline_b:
+                with ac._lock:
+                    if 1 not in ac._pending and 2 not in ac._pending:
+                        break
+                time.sleep(0.02)
+            assert ac.load(c_stab)["current"] == 2, ac.load(c_stab)
+        finally:
+            bad_stamp.unlink(missing_ok=True)
+
+        # J. Immediate _scan() hitting 10s EVERY throttle on unknown hold retries in 10s ONCE (not 300s),
+        #    then falls back to full 300s reschedule if still unready. Also check failures>=2, manual_at, and FIFO safety.
+        now_sr = time.time()
+        cache(1, None, "error", age=2)
+        cache(2, 0, week=90, age=5)
+        (ac.slot_home(1) / ".fh-auto-check").write_text(str(now_sr - 2), encoding="utf-8")
+        with ac.edit(c_stab) as st:
+            st.update(
+                current=None,
+                reason="waiting",
+                waiting_since=now_sr - 1,
+                next_check=now_sr - 0.1,
+                spent=[1, 2],
+                holds={
+                    "1": {"reason": "unknown", "since": now_sr - 1, "windows": []},
+                    "2": {"reason": "five", "since": now_sr - 60, "windows": ["five_hour"]},
+                },
+                order=order_v[:2],
+                warm=None,
+            )
+        # manual_at == next_check must NOT use short retry.
+        st_man = dict(ac.load(c_stab), manual_at=ac.load(c_stab)["next_check"])
+        assert not ac._needs_short_retry(st_man, now_sr)
+        # failures >= 2 must NOT use short retry.
+        f_cache = ac.slot_home(1) / "limits-cache.json"
+        rec_f = json.loads(f_cache.read_bytes())
+        rec_f["failures"] = 2
+        ac.atomic(f_cache, rec_f)
+        assert not ac._needs_short_retry(ac.load(c_stab), now_sr)
+        rec_f["failures"] = 1
+        ac.atomic(f_cache, rec_f)
+        # Malformed FIFO at .fh-auto-check must never block _needs_short_retry.
+        fifo_p = ac.slot_home(1) / ".fh-auto-check"
+        fifo_p.unlink(missing_ok=True)
+        os.mkfifo(fifo_p)
+        try:
+            t_fifo = time.monotonic()
+            ac._read_stamp(ac.slot_home(1))
+            assert time.monotonic() - t_fifo < 0.5
+        finally:
+            fifo_p.unlink(missing_ok=True)
+        (ac.slot_home(1) / ".fh-auto-check").write_text(str(now_sr - 2), encoding="utf-8")
+        with patch.object(ac, "refresh", lambda n, key: None):
+            ac._scan(c_stab, ac.load(c_stab))
+        st_sr1 = ac.load(c_stab)
+        assert ac.waiting(st_sr1) and 5 <= st_sr1["next_check"] - now_sr <= 20, st_sr1
+        # Once past EVERY since waiting_since, another empty scan falls back to full 300s interval.
+        with (
+            patch.object(time, "time", return_value=st_sr1["next_check"] + 1),
+            patch.object(ac, "refresh", lambda n, key: None),
+        ):
+            ac._scan(c_stab, st_sr1)
+            st_sr2 = ac.load(c_stab)
+            assert ac.waiting(st_sr2) and st_sr2["next_check"] >= st_sr1["next_check"] + 300, st_sr2
+
+        print("PASS: verified_only 20-70% stability, TTL vs low-water guard, no unknown 5m lockout, cache revival (step+waiting), warm signal pre-refresh, lock-skip stamp safety, short retry, real quota still guarded")
 
     regression_meter_stability()
 
