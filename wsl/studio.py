@@ -225,7 +225,7 @@ def install_meter(server, remote_wire):
         if auto:
             p = auto.profile(target)
             if (not p or (expected and p.get('key') != expected) or p.get('status')!='ok'
-                    or p.get('stale') or (expected and not p.get('signal'))):
+                    or p.get('stale') or (expected and not (p.get('signal') or auto.usable_meter(p)))):
                 return response
             windows=[(mins,p.get(k),p.get('resets',{}).get(k)) for mins,k in [(300,'five_hour'),(10080,'week')]]
         else:

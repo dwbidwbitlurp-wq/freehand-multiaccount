@@ -21,7 +21,7 @@ from freehand.runtime import auth
 from freehand.runtime.agent import ModelError, plan_signs, NON_RETRYABLE_CODES, USAGE_LIMIT_CODE
 from freehand.runtime.providers import HTTPStatusError, StreamFailure
 
-PREFETCH, SWITCH, EVERY = 10, 2, 10
+PREFETCH, SWITCH, EVERY, CACHE_TTL = 10, 2, 10, 60
 WEEK_ENTER, WEEK_PREFETCH, WEEK_SWITCH = 4, 2, 1
 BAD = {
     "signed_out",
@@ -399,6 +399,23 @@ def no_meter(p):
                 not p.get('blocked') and not p.get('linked') and p.get('left') is None)
 
 
+def usable_meter(p):
+    """Confirmed 'ok' quota reading within the cache TTL, not stale or blocked."""
+    if not (
+        p
+        and p.get("status") == "ok"
+        and p.get("linked")
+        and p.get("left") is not None
+        and not p.get("stale")
+        and not p.get("blocked")
+    ):
+        return False
+    checked = p.get("checked")
+    if isinstance(checked, (int, float)) and checked > 0 and checked > time.time():
+        return False
+    return True
+
+
 def pickable(p, entry, *, entering=True):
     if not p or p["blocked"] or p["key"] != entry["key"]:
         return False
@@ -407,7 +424,7 @@ def pickable(p, entry, *, entering=True):
     if entering and p.get("week") is not None and p["week"] < WEEK_ENTER:
         return False
     if entry.get('verified_only'):
-        return no_meter(p) or bool(p['signal'] and not p.get('stale'))
+        return no_meter(p) or bool((p['signal'] or usable_meter(p)) and not p.get('stale'))
     return (
         p["signal"] or entry.get("unknown") or (p["linked"] and p["left"] is not None)
     )
@@ -737,6 +754,76 @@ def official_reset(exc, retry_at=0):
                 and now < stamp < 253402300800), default=None)
 
 
+def _has_checkable_reserve(st, old, now):
+    """True if another selected slot could become ready on an immediate scan."""
+    holds = st.get("holds", {})
+    spent = set(st.get("spent", []))
+    interval_s = (st.get("interval") or 5) * 60
+    for item in st.get("order", []):
+        n = item["n"]
+        if n == old:
+            continue
+        hold = holds.get(str(n), {})
+        if hold.get("until", 0) > now:
+            continue
+        if not login_ready(n, hold):
+            continue
+        p = profile(n)
+        if not p or p["key"] != item["key"]:
+            continue
+        if p["status"] == "mismatch" or (p["blocked"] and p["status"] not in TEMP_METER):
+            continue
+        fresh_ok = bool(p.get("signal") or usable_meter(p))
+        if n in spent or str(n) in holds:
+            if not hold:
+                # Bare spent marker (e.g. from _scan reserve_windows): check if stale or reset passed.
+                if not fresh_ok and not no_meter(p):
+                    return True
+                for w in reserve_windows(p):
+                    stamp = p.get("resets", {}).get(w) or 0
+                    if isinstance(stamp, (int, float)) and 0 < stamp <= now:
+                        return True
+                continue
+            if hold.get("reason") in ("unknown", "temporary", "unavailable", "login", "signal"):
+                return True
+            if hold.get("plan_limit"):
+                if now >= hold.get("since", 0) + interval_s:
+                    return True
+                continue
+            if hold.get("reason") == "skip_week":
+                since = hold.get("since", 0)
+                stamp = p.get("resets", {}).get("week") or 0
+                if (isinstance(stamp, (int, float)) and since < stamp <= now) or not fresh_ok:
+                    return True
+                continue
+            if _can_retry_unmetered(p, hold):
+                if now >= hold.get("since", 0) + interval_s:
+                    return True
+                continue
+            if hold.get("quota") or hold.get("windows"):
+                since = hold.get("since", 0)
+                reset_map = hold.get("reset") or p.get("resets") or {}
+                has_future = False
+                for stamp in reset_map.values():
+                    if not isinstance(stamp, (int, float)) or stamp <= 0:
+                        continue
+                    if since < stamp <= now:
+                        return True
+                    if stamp > now:
+                        has_future = True
+                if not has_future and not fresh_ok and not no_meter(p):
+                    return True
+            continue
+        if not pickable(p, item):
+            if not fresh_ok and not no_meter(p):
+                return True
+            for w in reserve_windows(p):
+                stamp = p.get("resets", {}).get(w) or 0
+                if isinstance(stamp, (int, float)) and 0 < stamp <= now:
+                    return True
+    return False
+
+
 def step(
     chat, failed=None, version=None, failure="quota", deadline=None, generation=None, *, live_request=False, plan_limit=False
 ):
@@ -788,51 +875,102 @@ def step(
         reason = None
         watched = st.get("warm_windows", [])
         entering = st.pop("entering", False)
+        fresh_ok = p is not None and (p["signal"] or usable_meter(p))
         if failed is not None:
             reason = failure
         elif not p or p["key"] != entry["key"] or p["blocked"]:
             # Never send to a replacement identity. Skip an unavailable local
             # slot before sending; do not treat a server-side 403 as a quota.
             reason = "unavailable"
-        elif entry.get('verified_only') and not pickable(p,entry,entering=entering):
-            reason = "unknown" if not p["signal"] else "unavailable"
         elif entering and p.get("week") is not None and p["week"] < WEEK_ENTER:
             reason = "skip_week"
-        elif ready and (not p["signal"] or any(p.get(w) is None for w in watched)):
+        elif ready and (
+            (not p["signal"] if st.get("warm_live", True) else not fresh_ok)
+            or any(p.get(w) is None for w in watched)
+        ):
             reason = "signal"
-        elif not p["signal"] and p["linked"] and p["status"] in ("ok", "pending"):
+        elif exhausted := low_windows(p, switch=True):
+            reason = "week" if "week" in exhausted else "five"
+        elif not fresh_ok and p["linked"] and p["status"] == "ok" and p["left"] is not None:
+            # Previously confirmed healthy balance whose cache aged past TTL
+            # (e.g. long tool call or lock contention). Let pulse()/preflight
+            # refresh it instead of evicting a healthy account.
+            st["reason"] = "checking"
+            return st
+        elif not fresh_ok and p["linked"] and p["status"] == "error" and (
+            not entry.get("verified_only") or p["left"] is not None
+        ):
+            # No low-water warning: a transient meter blip on an already-known
+            # healthy account does not immediately evict it; preflight rechecks.
+            st["reason"] = "checking"
+            return st
+        elif entry.get('verified_only') and not pickable(p, entry, entering=entering):
+            reason = "unknown" if not fresh_ok else "unavailable"
+        elif not fresh_ok and p["linked"] and p["status"] in ("ok", "pending"):
             # Stale on first open is not the same as losing a live, low signal.
             # Let the first fresh sample decide, rather than consuming the queue.
             st["reason"] = "checking"
             return st
-        elif exhausted := low_windows(p, switch=True):
-            reason = "week" if "week" in exhausted else "five"
-        elif not p["signal"] and p["status"] == "error":
-            # No low-water warning: a transient outage alone does not move a live chat.
-            st["reason"] = "checking"
-            return st
         elif not pickable(p, entry, entering=False):
             reason = "unknown"
-        elif p["signal"] and not low_windows(p):
+        elif fresh_ok and not low_windows(p):
             st["warm"] = None
             st.pop("warm_windows", None)
+            st.pop("warm_live", None)
             if st.get("reason") in ("blocked", "low", "reserve", "checking"):
                 st["reason"] = "active"
             return st
-        elif not p["signal"]:
+        elif not fresh_ok:
             st["reason"] = "unmetered"
             return st
+        if st.get("interval") and st.get("spent"):
+            # Zero-I/O cache revival: if Studio or another worker already wrote
+            # a fresh post-hold reading for a previously spent metered slot,
+            # make it eligible before falling through to unmetered slots or wait.
+            now_rev = time.time()
+            revived_any = False
+            for item in order:
+                rn = item["n"]
+                if rn == old or rn not in st["spent"]:
+                    continue
+                hold = st.get("holds", {}).get(str(rn), {})
+                if hold.get("until", 0) > now_rev:
+                    continue
+                rp = profile(rn)
+                if not rp or not rp.get("linked"):
+                    continue
+                probe_st = dict(
+                    st,
+                    waiting_since=hold.get(
+                        "since",
+                        st.get("waiting_since", now_rev - st["interval"] * 60),
+                    ),
+                )
+                if _ready_after_reset(rp, item, probe_st):
+                    st["spent"] = [v for v in st["spent"] if v != rn]
+                    st["skipped"] = [v for v in st.get("skipped", []) if v != rn]
+                    st["holds"] = {
+                        k: v for k, v in st.get("holds", {}).items() if k != str(rn)
+                    }
+                    revived_any = True
+            if revived_any:
+                st["revived"] = st.get("revived", 0) + 1
         spent = st["spent"]
         upcoming = next_reserve(st, old)
-        # Only run an immediate full scan when no reserve is already ready.
-        immediate = (
-            upcoming is None
-            and reason in ("quota", "unknown", "unavailable", "temporary", "login")
-            and bool(st.get("interval"))
-            and any(e.get("verified_only") for e in order)
-        )
         if reason:
             now = time.time()
+            # Only run an immediate full scan when no reserve is already ready.
+            immediate = (
+                upcoming is None
+                and bool(st.get("interval"))
+                and (
+                    (
+                        reason in ("quota", "unknown", "unavailable", "temporary", "login")
+                        and any(e.get("verified_only") for e in order)
+                    )
+                    or _has_checkable_reserve(st, old, now)
+                )
+            )
             if old in st.get("trial", []):
                 st["trial"] = [n for n in st["trial"] if n != old]
             if reason in ("unavailable", "login", "temporary"):
@@ -863,7 +1001,7 @@ def step(
                                 k: p[k] for k in ("five_hour", "week") if p.get(k) is not None
                             }
                             hold["reset"] = p.get("resets", {})
-                elif reason in ("temporary", "unavailable", "unknown"):
+                elif reason in ("temporary", "unavailable"):
                     cooldown = st["interval"] * 60 if st.get("interval") else 0
                     until = max(now + cooldown if cooldown else 0, deadline or 0)
                     if until > now:
@@ -888,10 +1026,17 @@ def step(
                     reason = "waiting"
             st.update(current=upcoming, reason=reason, warm=None, spent=[*spent, old])
             st.pop("warm_windows", None)
+            st.pop("warm_live", None)
         else:
             # Keep the running account until 2% short or 1% weekly. An already
             # opened reserve is rechecked by pickable() on every transition.
             st["warm_windows"] = low_windows(p) if upcoming else []
+            if upcoming:
+                st["warm_live"] = bool(p["signal"]) or (
+                    ready == upcoming and bool(st.get("warm_live", False))
+                )
+            else:
+                st.pop("warm_live", None)
             st.update(warm=upcoming, reason="low" if upcoming else "reserve")
     # The original web server owns the turn. No UI navigation, shell launch or
     # second browser server is required, even if a different slot is selected.
@@ -914,6 +1059,57 @@ def regular_lock(path):
         os.close(fd)
 
 
+_refresh_tl = threading.local()
+
+
+@contextlib.contextmanager
+def _refresh_wait(seconds, cancel=None):
+    prev = getattr(_refresh_tl, "wait", 0.0)
+    prev_cancel = getattr(_refresh_tl, "cancel", None)
+    _refresh_tl.wait = seconds
+    _refresh_tl.cancel = cancel
+    try:
+        yield
+    finally:
+        _refresh_tl.wait = prev
+        _refresh_tl.cancel = prev_cancel
+
+
+def _flock_wait(handle, flags, deadline, folder=None, api=None, cancel=None):
+    initial_checked = (
+        float(api["read_cached_limits"](folder).get("checked") or 0)
+        if (deadline and folder is not None and api is not None)
+        else 0.0
+    )
+    while True:
+        if cancel is not None and cancel.is_set():
+            return False
+        try:
+            fcntl.flock(handle, flags | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if not deadline or time.monotonic() >= deadline:
+                return False
+            if folder is not None and api is not None:
+                row = api["read_cached_limits"](folder)
+                checked = float(row.get("checked") or 0)
+                if (
+                    row.get("state") == "ok"
+                    and not row.get("stale")
+                    and (
+                        checked > initial_checked
+                        or 0 <= time.time() - checked < EVERY
+                    )
+                ):
+                    return False
+            step_s = min(0.15, max(0.0, deadline - time.monotonic()))
+            if cancel is not None:
+                if cancel.wait(step_s):
+                    return False
+            else:
+                time.sleep(step_s)
+
+
 def refresh(n, key):
     api = limits()
     root = api["CONFIG_ENV"].parent
@@ -930,10 +1126,25 @@ def refresh(n, key):
 
 
 def _refresh_locked(n, key, api, folder, menu, stamp):
-    try:
-        fcntl.flock(menu, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        fcntl.flock(stamp, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    wait = getattr(_refresh_tl, "wait", 0.0)
+    cancel = getattr(_refresh_tl, "cancel", None)
+    if cancel is not None and cancel.is_set():
+        return
+    if not enabled_slot(n) or identity(n)[0] != key:
+        return
+    # Fast path before taking refresh.lock: if cache was already updated within
+    # EVERY seconds, don't contend with Studio's batch refresh at all.
+    pre = api["read_cached_limits"](folder)
+    pre_now = time.time()
+    pre_last = float(pre.get("batch_started") or pre.get("checked") or 0)
+    if pre.get("state") == "ok" and not pre.get("stale") and 0 <= pre_now - pre_last < EVERY:
+        return
+    deadline = time.monotonic() + wait if wait > 0 else 0.0
+    # Acquire per-slot stamp BEFORE shared refresh.lock so waiting on another
+    # auto_chat worker never holds refresh.lock against Studio's menu_refresh.
+    if not _flock_wait(stamp, fcntl.LOCK_EX, deadline, folder, api, cancel):
+        return
+    if not _flock_wait(menu, fcntl.LOCK_SH, deadline, folder, api, cancel):
         return
     if not enabled_slot(n) or identity(n)[0] != key:
         return
@@ -943,6 +1154,8 @@ def _refresh_locked(n, key, api, folder, menu, stamp):
         row.get("state") in BAD
         or (row.get("state") == "error" and (row.get("failures") or 0) >= 2)
     ) and not api["auto_due"](row, now):
+        return
+    if row.get("state") not in {"pending", "ok", "error", *TEMP_METER}:
         return
     stamp.seek(0)
     last = max(
@@ -955,13 +1168,11 @@ def _refresh_locked(n, key, api, folder, menu, stamp):
     stamp.truncate()
     stamp.write(str(now))
     stamp.flush()
-    if row.get("state") not in {"pending", "ok", "error", *TEMP_METER}:
-        return
     api["fetch_codex_limits"](
         folder,
         fresh=True,
         automatic=True,
-        deadline=time.monotonic() + 1,
+        deadline=time.monotonic() + 3.5,
         batch_started=now,
     )
 
@@ -988,12 +1199,13 @@ def _unchanged(snapshot, current):
 
 
 def _ready_after_reset(p, entry, st):
-    if not p or not p["signal"] or not p["linked"] or not pickable(p, entry):
+    fresh_ok = bool(p and (p["signal"] or usable_meter(p)))
+    if not fresh_ok or not p["linked"] or not pickable(p, entry):
         return False
     old = st.get("holds", {}).get(str(entry["n"]), {})
     cutoff = old.get("since", st["waiting_since"]) if (old or entry["n"] in st.get("spent", [])) else st["waiting_since"]
     if p["checked"] <= st["waiting_since"] and not (
-        entry.get("verified_only") and p["signal"] and p["checked"] > cutoff
+        entry.get("verified_only") and fresh_ok and p["checked"] > cutoff
     ) and (
         not entry.get("verified_only") or entry["n"] in st.get("spent",[]) or
         str(entry["n"]) in st.get("holds",{})):
@@ -1067,7 +1279,7 @@ def _check_entry(chat, snapshot, entry):
             return None
         if hold.get('until',0)>time.time(): return None
         if not no_meter(p) and (p["linked"] or entry.get('verified_only')):
-            with profile_lease(n):
+            with profile_lease(n), _refresh_wait(12.0):
                 refresh(n, entry["key"])
             p = profile(n)
             if not p or p["key"] != entry["key"] or p["blocked"]:
@@ -1147,17 +1359,17 @@ def _scan(chat, snapshot):
                 results = list(pool.map(check, entries))
         else:
             results = list(map(check, entries))
-        # A long batch can outlive the 20s freshness window. Never admit a
-        # stale first result just because the last meter timed out. Prefer a
-        # still-current result; if all expired, revalidate up to 4 best entries.
+        # A long batch can outlive the cache TTL. Never admit a stale first
+        # result just because the last meter timed out. Prefer a still-current
+        # result; if all expired, revalidate up to 4 best entries.
         expired = []
         now = time.time()
         for entry, p in zip(entries, results):
-            if p and entry.get('verified_only') and not no_meter(p) and now - p['checked'] >= 2 * EVERY:
+            if p and entry.get('verified_only') and not no_meter(p) and now - p['checked'] >= CACHE_TTL:
                 expired.append((entry, p))
                 continue
             if p:
-                if p["signal"]:
+                if p["signal"] or usable_meter(p):
                     checked[p["n"]] = p
                 ready.append(p["n"])
         if not ready and expired:
@@ -1165,7 +1377,7 @@ def _scan(chat, snapshot):
             for entry, _ in sorted(expired, key=lambda pair: priority(pair[1], ordering, now))[:4]:
                 fresh = check(entry)
                 if fresh:
-                    if fresh["signal"]:
+                    if fresh["signal"] or usable_meter(fresh):
                         checked[fresh['n']] = fresh
                     ready.append(fresh['n'])
                     break
@@ -1308,7 +1520,7 @@ def _refresh_reserves(chat, snapshot):
                 or (p["blocked"] and p["status"] not in TEMP_METER)
             ):
                 continue
-            with profile_lease(n):
+            with profile_lease(n), _refresh_wait(10.0):
                 refresh(n, e["key"])
             if n not in live["spent"]:
                 continue  # never spent: next_reserve will use the fresh reading
@@ -1939,8 +2151,10 @@ def attach(agent, chat):
                 if active:
                     target = next((x for x in st["order"] if x["n"] == n), None)
                     p = profile(n)
-                    # Refresh a stale meter once only when preflight would otherwise
-                    # reject a verified_only profile (e.g. after a 5m network pause).
+                    # Refresh a stale/unverified meter once only when preflight
+                    # would otherwise reject a verified_only profile (e.g. after
+                    # >60s idle/tool or a 5m network pause). Never block or
+                    # clobber an already-valid in-TTL reading; honor Stop immediately.
                     if (
                         target
                         and p
@@ -1952,9 +2166,15 @@ def attach(agent, chat):
                         and not pickable(p, target, entering=False)
                         and supported(agent.cfg)
                     ):
-                        with contextlib.suppress(ModelError, OSError, ValueError):
-                            with profile_lease(n):
-                                refresh(n, target["key"])
+                        cancel_ev = getattr(agent, "_cancel", None)
+                        agent._fh_waiting = True
+                        try:
+                            with contextlib.suppress(ModelError, OSError, ValueError):
+                                with profile_lease(n), _refresh_wait(10.0, cancel=cancel_ev):
+                                    refresh(n, target["key"])
+                        finally:
+                            agent._fh_waiting = False
+                        agent._check_cancel()
                         p = profile(n)
                     if (
                         not target
@@ -1967,7 +2187,11 @@ def attach(agent, chat):
                         # No inference has started; retire/skip this slot cleanly
                         # instead of crashing the live turn or subagent.
                         if target and supported(agent.cfg):
-                            exhausted = low_windows(p, switch=True) if (p and p.get("signal")) else []
+                            exhausted = (
+                                low_windows(p, switch=True)
+                                if (p and (p.get("signal") or usable_meter(p)))
+                                else []
+                            )
                             if not p or p["blocked"] or p["key"] != target["key"]:
                                 fail_kind = "unavailable"
                             elif exhausted:

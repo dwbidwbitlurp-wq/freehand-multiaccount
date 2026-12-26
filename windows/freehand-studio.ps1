@@ -1519,15 +1519,16 @@ function Load-AutoDraft{
             $low=($null -ne $r.five_hour -and [double]$r.five_hour -le 2) -or ($null -ne $r.week -and [double]$r.week -lt 4) -or ($null -ne $r.other -and [double]$r.other -le 2) -or ($null -ne $r.left -and [double]$r.left -le 0)
             $paused=[bool]($script:autoTargetId -and $policy.paused_slots -contains $id)
             $unmetered=$r.status -in 'unlinked','missing' -and !$r.blocked -and $null -eq $r.left
-            $ready=[bool](!$paused -and $available -and $r.ready -eq $true -and ($unmetered -or ($r.signal -and !$r.stale)) -and !$r.blocked -and !$low)
-            $status=if($r.status -eq 'disabled'){'Выключен'}elseif($r.status -eq 'mismatch'){'Аккаунт сменился'}elseif($r.status -eq 'duplicate'){'Повтор аккаунта'}elseif(!$available){'Недоступен'}elseif($r.blocked){'Временный сбой · ждём проверки'}elseif($paused){'Пауза в этом чате'}elseif($unmetered -and $ready){'Без счётчика · по ответу API'}elseif($r.stale){'Устаревшие лимиты'}elseif(!$r.signal -or $null -eq $r.left){'Без подтверждённых лимитов'}elseif($low){'Мало лимита · ждём проверки'}elseif($ready){'Готов'}else{'Ждём подтверждения'}
+            $freshMeter=($r.signal -or ($r.status -eq 'ok' -and $null -ne $r.left)) -and !$r.stale
+            $ready=[bool](!$paused -and $available -and $r.ready -eq $true -and ($unmetered -or $freshMeter) -and !$r.blocked -and !$low)
+            $status=if($r.status -eq 'disabled'){'Выключен'}elseif($r.status -eq 'mismatch'){'Аккаунт сменился'}elseif($r.status -eq 'duplicate'){'Повтор аккаунта'}elseif(!$available){'Недоступен'}elseif($r.blocked){'Временный сбой · ждём проверки'}elseif($paused){'Пауза в этом чате'}elseif($unmetered -and $ready){'Без счётчика · по ответу API'}elseif($r.stale){'Устаревшие лимиты'}elseif(!$freshMeter -or $null -eq $r.left){'Без подтверждённых лимитов'}elseif($low){'Мало лимита · ждём проверки'}elseif($ready){'Готов'}else{'Ждём подтверждения'}
             $owner=[bool]($script:autoTargetId -and $policy.current -eq $id -and $chosen)
             [pscustomobject]@{
                 N=$id;Key=[string]$r.key;Label="#$id";StatusKey=$status;Status='';Resets=$r.resets;Owner=$owner;Ranks=$r.ranks
                 Five=(Get-AutoCounter $r.five_hour);Week=(Get-AutoCounter $r.week)
                 FiveReset='';WeekReset=''
                 Ready=$ready;StatusTone=$(if($ready){$win.Resources['Success']}else{$win.Resources['Muted']})
-                Selected=[bool]$chosen;Available=$available;CanChoose=[bool]($available -or $same);Unknown=$(if($same){[bool]$prior.unknown}else{!$r.signal})
+                Selected=[bool]$chosen;Available=$available;CanChoose=[bool]($available -or $same);Unknown=$(if($same){[bool]$prior.unknown}else{!$freshMeter})
             }
         })
         Sort-AutoRows

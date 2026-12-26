@@ -568,8 +568,8 @@ def run(home):
                     scans.append(n)
                     if n==1:cache(n,91,week=50)
                     else:
-                        clock[0]+=32
-                        raise subprocess.TimeoutExpired(['meter'],32)
+                        clock[0]+=65
+                        raise subprocess.TimeoutExpired(['meter'],65)
                 clock[0]+=1
                 with patch.object(ac,'refresh',delayed):ac._scan(slow,st)
                 assert scans[-3:]==[1,2,1] and ac.load(slow)['current']==1
@@ -580,7 +580,7 @@ def run(home):
                 real_step=ac.step; ticks=[]
                 def race(*args,**kw):
                     result=real_step(*args,**kw)
-                    if not ticks:clock[0]+=25
+                    if not ticks:clock[0]+=65
                     ticks.append(1)
                     return result
                 def synced(chat,snap):
@@ -1923,6 +1923,216 @@ def run(home):
     print(
         "PASS per-slot coalescing over 16 concurrent checks, 10s cadence and service backoff"
     )
+
+    # Regression: verified_only metered accounts with 20-70% quota must not be
+    # evicted as "unknown" or skipped for unlinked/waiting when cache is 20-59s
+    # old, >60s stale before refresh, or colliding with Studio's refresh.lock.
+    def regression_meter_stability():
+        c_stab = make(0x610)
+        cache(1, 42, week=91, age=35)   # valid within 60s TTL, signal=False (>=20s)
+        cache(2, 30, week=89, age=40)   # valid within 60s TTL, signal=False (>=20s)
+        # Slot 4 has Freehand login but no Codex meter (unlinked).
+        assert ac.no_meter(ac.profile(4)), ac.profile(4)
+        order_v = [dict(checked(n), verified_only=True) for n in (1, 2, 4)]
+        with ac.edit(c_stab) as st:
+            ac.apply_policy(
+                st,
+                dict(enabled=True, interval=5, priority="auto", order=order_v),
+                1,
+                "chat",
+                verified_only=True,
+            )
+        st = ac.load(c_stab)
+        assert st["current"] == 1 and not st["spent"] and not st["holds"], st
+        # step() on healthy 42% account at age=35s stays on slot 1 (no eviction!)
+        st2 = ac.step(c_stab)
+        assert st2["current"] == 1 and st2["reason"] in ("selected", "active") and not st2["holds"], st2
+        # Even when slot 1 cache ages past 60s (stale=True), step() sets checking
+        # instead of evicting before preflight refresh gets a chance.
+        cache(1, 42, week=91, age=75)
+        st3 = ac.step(c_stab)
+        assert st3["current"] == 1 and st3["reason"] == "checking" and not st3["holds"], st3
+        # Preflight refresh restores slot 1 and call_model stays on slot 1!
+        ag = fake_agent(c_stab, 0x611)
+        sent_to = []
+        ag._send_request = lambda tok, kind: sent_to.append(tok) or {"model": "m", "output": []}
+        with patch.object(ac, "refresh", lambda n, key: cache(n, 42, week=91, age=0)):
+            ag.call_model()
+        assert sent_to == ["demo_1"] and ac.load(c_stab)["current"] == 1, (sent_to, ac.load(c_stab))
+        # When slot 1 drops to <=2%, next_reserve picks metered slot 2 (30%, age=40s)
+        # instead of skipping it for unlinked slot 3!
+        cache(1, 2, week=91, age=25)
+        cache(2, 30, week=89, age=40)
+        st4 = ac.step(c_stab)
+        assert st4["current"] == 2 and st4["reason"] == "five", st4
+        # When slot 2 is LOW (9%, warm armed) and loses live signal (age=25s),
+        # safety rule STILL switches away immediately.
+        cache(1, 50, week=90, age=5)
+        with ac.edit(c_stab) as st:
+            st.update(current=2, spent=[], holds={}, warm=None, warm_windows=[])
+        cache(2, 9, week=89, age=5)
+        st_warm = ac.step(c_stab)
+        assert st_warm["current"] == 2 and st_warm["warm"] == 1, st_warm
+        cache(2, 9, week=89, age=25)
+        st_sig = ac.step(c_stab)
+        assert st_sig["current"] == 1 and st_sig["reason"] == "signal", st_sig
+        # Stale-older-than-hold reading must NOT falsely revive slot 2.
+        cache(2, 30, week=89, age=30)
+        assert ac.step(c_stab)["current"] == 1 and 2 in ac.load(c_stab)["spent"]
+        # "unknown" hold must NOT carry a 5-minute until lockout.
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None)
+        cache(1, None, "pending")
+        cache(2, 30, week=89, age=30)
+        st_unk = ac.step(c_stab)
+        assert st_unk["current"] == 2 and st_unk["holds"]["1"]["reason"] == "unknown", st_unk
+        assert "until" not in st_unk["holds"]["1"], st_unk["holds"]["1"]
+        # Zero-I/O cache revival: once a spent slot's hold expires and fresh cache
+        # arrives, step() revives it before falling through to unlinked/waiting.
+        now_t = time.time()
+        with ac.edit(c_stab) as st:
+            st.update(
+                current=2,
+                spent=[1],
+                holds={"1": {"reason": "temporary", "since": now_t - 400, "until": now_t - 10, "windows": []}},
+                warm=None,
+            )
+        cache(1, 60, week=90, age=25)
+        cache(2, 1, week=89, age=5)
+        st_rev = ac.step(c_stab)
+        assert st_rev["current"] == 1 and 1 not in st_rev["spent"] and "1" not in st_rev["holds"], st_rev
+        # Immediate scan on reason="five" when another slot has stale cache (>60s)
+        # instead of blindly sleeping 5 minutes.
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None, order=order_v[:2])
+        cache(1, 1, week=90, age=5)
+        cache(2, 55, week=89, age=90)  # stale (>60s), so next_reserve=None
+        st_imm = ac.step(c_stab)
+        assert ac.waiting(st_imm) and st_imm["next_check"] <= time.time() + 1, st_imm
+        # Studio refresh.lock contention during _scan(): holding LOCK_EX briefly
+        # while Studio writes fresh 55% cache must let _scan() wait and select slot 2
+        # instead of failing in milliseconds and sleeping 5 minutes!
+        import fcntl as _fcntl
+        lock_file = config / "refresh.lock"
+        lock_holder = lock_file.open("a+")
+        _fcntl.flock(lock_holder, _fcntl.LOCK_EX)
+        def studio_finish():
+            time.sleep(0.35)
+            cache(2, 55, week=89, age=0)
+            _fcntl.flock(lock_holder, _fcntl.LOCK_UN)
+            lock_holder.close()
+        t_studio = threading.Thread(target=studio_finish, daemon=True)
+        t_studio.start()
+        try:
+            snap_imm = ac.load(c_stab)
+            ac._scan(c_stab, snap_imm)
+        finally:
+            t_studio.join(5)
+        st_after_lock = ac.load(c_stab)
+        assert st_after_lock["current"] == 2 and not ac.waiting(st_after_lock), st_after_lock
+        # Real API quota rejection on a metered 55% account STILL rotates immediately
+        # and does NOT falsely revive from unchanged 55% cache!
+        st_q = ac.step(c_stab, failed=2, version=st_after_lock["version"], failure="quota")
+        assert st_q["current"] != 2 and "2" in st_q["holds"] and st_q["holds"]["2"]["quota"]["five_hour"] == 55, st_q
+        assert not ac._ready_after_reset(
+            ac.profile(2),
+            order_v[1],
+            dict(st_q, waiting_since=st_q["holds"]["2"]["since"]),
+        )
+        # Regression checks for all Neon XHigh audit findings:
+        # A. Already-pickable 20..59s account must NOT trigger sync preflight refresh()
+        #    and must NOT be evicted on a transient meter blip during normal turns.
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None, order=order_v)
+            st.pop("warm_live", None)
+        cache(1, 45, week=90, age=30)
+        cache(2, 30, week=89, age=30)
+        ag_no_probe = fake_agent(c_stab, 0x612)
+        sent2 = []
+        ag_no_probe._send_request = lambda tok, kind: sent2.append(tok) or {"model": "m", "output": []}
+        with patch.object(ac, "refresh", side_effect=AssertionError("preflight must not probe valid 30s cache")):
+            ag_no_probe.call_model()
+        assert sent2 == ["demo_1"] and ac.load(c_stab)["current"] == 1
+        # B. Arming warm at 9% while age=25s (signal=False) must NOT evict on the next step()!
+        cache(1, 9, week=90, age=25)
+        st_w1 = ac.step(c_stab)
+        assert st_w1["current"] == 1 and st_w1["warm"] == 2 and not st_w1.get("warm_live"), st_w1
+        st_w2 = ac.step(c_stab)
+        assert st_w2["current"] == 1 and st_w2["warm"] == 2, st_w2
+        # Once live signal arrives (<20s), warm_live upgrades to True, so subsequent signal loss switches.
+        cache(1, 9, week=90, age=5)
+        st_w3 = ac.step(c_stab)
+        assert st_w3["current"] == 1 and st_w3.get("warm_live") is True, st_w3
+        cache(1, 9, week=90, age=25)
+        st_w4 = ac.step(c_stab)
+        assert st_w4["current"] == 2 and st_w4["reason"] == "signal", st_w4
+        # C. _scan() keeps 25s metered slot in checked (not dropped for unlinked, not trial).
+        with ac.edit(c_stab) as st:
+            st.update(
+                current=None,
+                reason="waiting",
+                waiting_since=time.time() - 50,
+                next_check=time.time() - 1,
+                spent=[1, 2, 4],
+                holds={},
+                order=order_v,
+            )
+        cache(1, 55, week=90, age=25)
+        cache(2, 0, week=90, age=5)
+        with patch.object(ac, "refresh", lambda n, key: None):
+            ac._scan(c_stab, ac.load(c_stab))
+        st_sc = ac.load(c_stab)
+        assert st_sc["current"] == 1 and st_sc["reason"] == "reset" and 1 not in st_sc.get("trial", []), st_sc
+        # D. _has_checkable_reserve must NOT short-circuit on plan_limit hold and skip later slots.
+        now_p = time.time()
+        with ac.edit(c_stab) as st:
+            st.update(
+                current=1,
+                spent=[4],
+                holds={"4": {"reason": "quota", "plan_limit": True, "since": now_p - 10, "windows": []}},
+                warm=None,
+                order=[order_v[2], order_v[0], order_v[1]],  # [slot 4 (plan_limit), slot 1 (active), slot 2 (stale)]
+            )
+        cache(1, 1, week=90, age=5)
+        cache(2, 55, week=90, age=90)
+        st_pl = ac.step(c_stab)
+        assert ac.waiting(st_pl) and st_pl["next_check"] <= time.time() + 1, st_pl
+        # E. agent.cancel() wakes _flock_wait promptly (<0.8s) without mutating fh-auto.json or raising ModelError.
+        from freehand.runtime.agent import Cancelled
+        with ac.edit(c_stab) as st:
+            st.update(current=1, spent=[], holds={}, warm=None, reason="checking", order=order_v[:2])
+        cache(1, 45, week=90, age=90)  # stale -> triggers preflight _refresh_wait(10.0)
+        ag_c = fake_agent(c_stab, 0x613)
+        ag_c._send_request = lambda *a: (_ for _ in ()).throw(AssertionError("should cancel before send"))
+        before_auto = ac.path(c_stab).read_bytes()
+        lh = (config / "refresh.lock").open("a+")
+        _fcntl.flock(lh, _fcntl.LOCK_EX)
+        def trigger_cancel():
+            time.sleep(0.2)
+            ag_c.cancel()
+        tc = threading.Thread(target=trigger_cancel, daemon=True)
+        tc.start()
+        t0 = time.monotonic()
+        try:
+            try:
+                ag_c.call_model()
+            except Cancelled:
+                pass
+            else:
+                raise AssertionError("expected Cancelled")
+            elapsed_c = time.monotonic() - t0
+            assert elapsed_c < 1.0, f"cancel stalled {elapsed_c:.2f}s"
+            assert ac.path(c_stab).read_bytes() == before_auto, "cancel mutated fh-auto.json"
+        finally:
+            _fcntl.flock(lh, _fcntl.LOCK_UN)
+            lh.close()
+            tc.join(5)
+        # F. NTP future-checked guard in usable_meter.
+        future_p = dict(ac.profile(1), status="ok", linked=True, left=50, stale=False, blocked=False, checked=time.time() + 8)
+        assert not ac.usable_meter(future_p)
+        print("PASS: verified_only 20-70% stability, TTL vs low-water guard, no unknown 5m lockout, cache revival, refresh.lock wait, cancel wake, real quota still guarded")
+
+    regression_meter_stability()
 
 
 if __name__ == "__main__":

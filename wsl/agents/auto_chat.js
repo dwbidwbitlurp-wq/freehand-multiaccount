@@ -96,8 +96,9 @@ const fhChooseRoute=guard(async ()=>{
     // Keep consent, identity and order in the draft. Only the readings are live.
     const hasSaved=info.version!=null;
     const draft=(p,selected=false)=>({n:p.n,key:p.key,data:p,selected,authorized:hasSaved&&!!p.selected,unknown:!!p.unknown});
+    const freshMeter=p=>Boolean((p?.signal||(p?.status==='ok'&&p?.left!=null))&&!p?.stale);
     const order=info.rows.map(p=>draft(p,active||hasSaved?!!p.selected:(p.available!==false&&!!p.key)));
-    if(!active)for(const r of order)if(r.selected)r.unknown=!r.data.signal;
+    if(!active)for(const r of order)if(r.selected)r.unknown=!freshMeter(r.data);
     let state=info,sort=info.priority||'auto';
     const mainSlot=()=>state.current||state.primary||(hasSaved?order.find(r=>r.selected)?.n:null)||info.local;
     const primary=()=>order.find(r=>r.n===mainSlot());
@@ -108,7 +109,7 @@ const fhChooseRoute=guard(async ()=>{
     const entry=({n,key,unknown})=>({n,key,unknown});
     function select(r,checked){
       if((!available(r)&&!(retained(r)&&!checked))||checked===r.selected)return;
-      r.selected=checked;r.unknown=checked&&!r.data.signal;
+      r.selected=checked;r.unknown=checked&&!freshMeter(r.data);
     }
     const status=el('span','fh-route-state');status.dataset.sid=sid;
     const live=view.state?.studio_wire;
@@ -183,7 +184,7 @@ const fhChooseRoute=guard(async ()=>{
     const skipped=p=>state.skipped?.includes(p.n);
     const pending=p=>checking(p)||skipped(p)||p.blocked;
     const paused=p=>p.reserve_low||p.spent;
-    const verified=p=>p.ready===true&&p.signal&&!p.blocked&&!p.stale;
+    const verified=p=>p.ready===true&&freshMeter(p)&&!p.blocked;
     const noMeter=p=>p.ready===true&&p.unmetered&&!p.blocked;
     const usable=p=>verified(p)||noMeter(p);
     const group=p=>pending(p)?3:paused(p)?2:verified(p)?0:1;
@@ -276,8 +277,8 @@ const fhChooseRoute=guard(async ()=>{
         const why=ok?reason(p,main):p?.key&&p.key!==r.key?'Аккаунт сменился':blockedText[p?.status]||'Нужен вход';
         text(tag,why);tag.hidden=!why;
         tag.className=main&&!ok?'fh-primary-error':ok&&p.n===state.warm&&!pending(p)?'fh-here':'fh-was';
-        const age=known&&!p.signal?p.age:null;
-        const cached=known&&!p.signal?'кэш'+(age>=3600?` ${Math.floor(age/3600)}ч`:age>=60?` ${Math.floor(age/60)}м`:''):'';
+        const age=known&&!freshMeter(p)?p.age:null;
+        const cached=known&&!freshMeter(p)?'кэш'+(age>=3600?` ${Math.floor(age/3600)}ч`:age>=60?` ${Math.floor(age/60)}м`:''):'';
         text(cache,cached);cache.hidden=!cached;
         identity.title=[why,ok&&skipped(p)&&blockedText[p.status],cached,p?.measured&&ok?'Проверка: '+new Date(p.measured*1000).toLocaleString('ru-RU'):''].filter(Boolean).join(' · ');
         missing.hidden=known;
