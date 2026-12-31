@@ -8,7 +8,8 @@
 .fh-sound svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
 .fh-pulse .fh-sound[aria-pressed=true] {color:var(--accent)}
 .fh-context:not([hidden]) {display:inline-flex}
-.fh-context {align-items:center;gap:6px;min-height:30px;padding:0 7px;margin-right:3px;border-radius:10px;color:var(--soft);font:550 12px/1 var(--sans);font-variant-numeric:tabular-nums;--arc:var(--accent)}
+.fh-context {align-items:center;min-height:30px;padding:0 7px;margin-right:3px;border-radius:10px;--arc:var(--accent)}
+.fh-context > span {display:none}
 .fh-context:hover {background:var(--hover)}
 .fh-context[data-level=warm],.fh-track[data-level=warm] {--arc:#cf8c2d}
 .fh-context[data-level=high],.fh-track[data-level=high] {--arc:var(--red);color:var(--red)}
@@ -30,5 +31,5 @@ dialog.fh-context-dialog,dialog.fh-audio-dialog {width:min(368px,calc(100vw - 30
 .fh-pulse-line input {accent-color:var(--accent);cursor:pointer;margin:0}
 .fh-pulse-line input[type=range] {min-width:0;flex:1}
 .fh-pulse-line output {min-width:4ch;text-align:right;color:var(--soft);font-variant-numeric:tabular-nums}
-@media (max-width:600px){.fh-context {padding:0 4px;gap:4px;margin:0}.fh-context::before{width:17px;height:17px}}
-@media (max-width:420px){.fh-context span{display:none}.fh-pulse .fh-sound-options{width:17px}#head .head-tools{gap:0}}
+@media (max-width:600px){.fh-context {padding:0 4px;margin:0}.fh-context::before{width:17px;height:17px}}
+@media (max-width:420px){.fh-pulse .fh-sound-options{width:17px}#head .head-tools{gap:0}}

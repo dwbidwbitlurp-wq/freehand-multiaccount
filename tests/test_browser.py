@@ -296,7 +296,10 @@ window.addEventListener('load',async()=>{
     if(q('#model').dataset.studioWire)throw Error('idle');
 
     setState({...old,context_tokens:121000,context_window:200000,fh_action:{kind:'resume',revision:'synthetic'}});
-    q('.fh-context').click();
+    const ring=q('.fh-context');
+    ring.click();
+    if(!ring.offsetWidth || getComputedStyle(ring,'::before').content==='none' || ring.innerText.trim() ||
+       !ring.title.includes('60%') || ring.getAttribute('aria-label')!==ring.title)throw Error('context ring');
     const dialog=q('.fh-context-dialog[open]');
     if(!dialog || dialog.querySelector('.fh-pulse-line') || !dialog.textContent.includes('60%') ||
         !dialog.textContent.replace(/\s/g,'').includes('79000'))return;
@@ -355,6 +358,16 @@ window.addEventListener('load',async()=>{
     if(q('.fh-agents').scrollWidth>q('.fh-agents').clientWidth+1 || !q('.fh-job .fh-flower') ||
         q('.fh-job .fh-round')?.textContent!=='Раунд 2' ||
         q('.fh-job .fh-model').textContent!=='API: mock-snapshot' || !q('.fh-job .fh-model').title.includes('mock-model') || q('.fh-job .fh-effort').textContent!=='Extra High')return;
+    const root=document.documentElement, winter=root.hasAttribute('data-winter');
+    const css=selector=>getComputedStyle(q(selector));
+    for(const snow of [true,false]){
+      root.toggleAttribute('data-winter',snow);
+      if(['#head','#drawer > header'].some(s=>css(s).backgroundColor!==css('#side').backgroundColor))
+        throw Error('inconsistent header backgrounds');
+    }
+    root.toggleAttribute('data-winter',winter);
+    if(matchMedia('(width > 760px)').matches && (css('#drawer-body').borderLeftWidth!=='1px' ||
+       ['#log','#dock'].some(s=>css(s).borderRightWidth!=='0px')))throw Error('drawer divider');
     if(!q('.fh-job time.fh-started')?.dateTime)throw Error('missing launch time in drawer');
     const summary=q('.fh-job summary');summary.click();summary.focus();
     const job=fhLast.data.agents[0];

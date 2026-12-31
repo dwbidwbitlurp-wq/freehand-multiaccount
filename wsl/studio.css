@@ -42,6 +42,13 @@
 #log { border-bottom: 0; border-radius: 14px 14px 0 0; }
 #dock { border-top: 0; border-radius: 0 0 14px 14px; }
 #drawer-body { border-radius: 14px; }
+/* When docked, the drawer owns the shared edge. The mobile overlay keeps its frame. */
+@media (width > 760px) {
+  #app.drawer #head, #app.drawer #drawer > header { min-height: 50px; }
+  #app.drawer #log { border-right: 0; border-top-right-radius: 0; }
+  #app.drawer #dock { border-right: 0; border-bottom-right-radius: 0; }
+  #app.drawer #drawer-body { border-radius: 0 14px 14px 0; }
+}
 #app .resize-handle::after { top: 60px; bottom: 14px; }
 .brand { padding: 2px 4px 8px 8px; }
 .brand .logo { font: 600 19px/28px var(--sans); letter-spacing: -.6px; color: var(--soft); }
@@ -371,7 +378,6 @@ dialog.settings .tabs nav .settings-group { font-weight: 600; color: var(--muted
    The vertical travel matches one tile for a seamless loop. */
 @media (forced-colors: none) {
   :root[data-winter] main { isolation: isolate; overflow: clip; }
-  :root[data-winter] #head { background: var(--bg); }
   :root[data-winter] #dock { background: transparent; }
   :root[data-winter] #dock::before { display: none; }
   :root[data-winter] main::after {
